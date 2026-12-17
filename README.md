@@ -58,7 +58,9 @@ An MCP client should show every complete recipe change for explicit approval.
 
 ## Local builds and checks
 
-This fork has no publishing or GitHub Actions workflows. Docker Compose builds
+This fork has no publishing workflows. Its ARM64-only CI smoke test builds the
+image locally, starts Compose with blank credentials, verifies MCP initialization
+and tool discovery, prints server logs, and removes the local container/image. Docker Compose builds
 the application image locally on the host's architecture (amd64 or arm64);
 no application image is pulled from or pushed to either owner's registry.
 The Dockerfile still obtains its public base images and dependencies.

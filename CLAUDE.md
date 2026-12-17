@@ -15,7 +15,7 @@ MCP server (Python, FastMCP v3) that lets LLM sessions upload recipes as Cookido
 - `uv run ruff check src tests` - lint
 - `uv run cookidoo-mcp` - run the server (streamable HTTP on 127.0.0.1:8000/mcp; `MCP_TRANSPORT=stdio` for stdio)
 - `docker compose up -d --build` - local container build and run
-- No GitHub Actions or registry publishing. Build locally with `docker compose up -d --build`; run offline lint/tests and dependency audit locally.
+- CI only runs a native ARM64 build/start/MCP smoke test; no registry publishing. Build locally with `docker compose up -d --build`; run offline lint/tests and dependency audit locally.
 
 ## Architecture
 
