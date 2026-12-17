@@ -1,7 +1,7 @@
 services:
   cookidoo-mcp:
     build: .
-    image: cookidoo-mcp:local
+    # No image reference: Compose names and builds the application locally.
     restart: unless-stopped
     env_file: .env
     environment:

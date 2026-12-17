@@ -1,6 +1,6 @@
 FROM python:3.13-slim
 
-LABEL org.opencontainers.image.source="https://github.com/jsaedtler/cookidoo-mcp-docker" \
+LABEL org.opencontainers.image.source="https://github.com/kairohmer/cookidoo-mcp-docker" \
       org.opencontainers.image.description="MCP server that uploads recipes from LLM sessions to Cookidoo (Thermomix)" \
       org.opencontainers.image.licenses="MIT"
 

@@ -98,5 +98,6 @@ Backlog (nach v1): import_recipe_from_url mit recipe-scrapers (200+ Rezeptseiten
 - Disable URL-based image fetching at the client and MCP level.
 - Localhost-only Compose publication, explicit non-loopback auth guard,
   and non-root container with dropped capabilities.
-- Locked offline tests in CI, runtime dependency audit, and multiarch builds;
-  image publication restricted to default branch / version tags.
+- No GitHub Actions or application image publication in this fork. Build locally
+  using Dockerfile and Compose on the target architecture; run locked offline
+  tests and dependency audits locally.

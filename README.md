@@ -56,15 +56,22 @@ recommended until the dependency audit and OAuth configuration have been
 independently verified. Treat .env and OAuth state as secrets; never commit them.
 An MCP client should show every complete recipe change for explicit approval.
 
-## CI / release
+## Local builds and checks
 
-`uv sync --locked`, `uv run --locked ruff check src tests`,
-`uv run --locked pytest -q -m 'not e2e'`. CI audits locked runtime dependencies
-and builds both linux/amd64 and linux/arm64. Feature branches and PRs do not
-publish images; default branch and version tags publish only after tests and
-audit pass. GitHub Actions may need enabling on a fork. Review the CI results
-before deploying; do not use an unreviewed mutable image tag.
+This fork has no publishing or GitHub Actions workflows. Docker Compose builds
+the application image locally on the host's architecture (amd64 or arm64);
+no application image is pulled from or pushed to either owner's registry.
+The Dockerfile still obtains its public base images and dependencies.
+
+Run the offline checks locally before deploying:
+```sh
+uv sync --locked
+uv run --locked ruff check src tests
+uv run --locked pytest -q -m 'not e2e'
+uv export --locked --no-dev --no-emit-project --no-hashes > requirements-audit.txt
+uvx pip-audit==2.9.0 --no-deps --disable-pip -r requirements-audit.txt
+```
 
 Optional live e2e tests require your credentials and an explicit
 `uv run --locked pytest -m e2e`. They create and clean up disposable test recipes.
-Never run them automatically against an account; CI excludes them.
+Never run them automatically against an account.
