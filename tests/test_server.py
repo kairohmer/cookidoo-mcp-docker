@@ -319,6 +319,7 @@ async def test_update_recipe_preserves_id_and_builds_annotations():
     assert recipe_id == "r-1"
     assert payload["yield"]["value"] == 3
     assert payload["instructions"][0]["annotations"][0]["data"]["time"] == 25
+    assert payload["instructions"][0]["annotations"][1]["data"]["description"] == "150 g Mehl"
 
 
 async def test_auth_error_invalidates_client_and_retries():

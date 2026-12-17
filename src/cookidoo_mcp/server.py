@@ -206,7 +206,8 @@ async def update_recipe(
     )
     client = await get_client()
     return await client.update_custom_recipe(
-        recipe_id, recipe.to_payload(load_settings().thermomix_model)
+        # Keep the existing update path unchanged until multi-field editing is verified.
+        recipe_id, recipe.to_payload(load_settings().thermomix_model, include_volume=False)
     )
 
 

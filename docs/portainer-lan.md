@@ -122,3 +122,21 @@ TTS annotation survive the sequence, then removes only its own test recipe.
 Existing recipe updates retain their previous single-request behavior until
 the multi-request write contract has been verified, to avoid partial changes
 to existing recipes.
+
+## Structured ingredient amounts and TM7 weighing
+
+A live comparison on the TM7 confirmed that a nested `VOLUME` annotation
+with `amount: 150`, `unit: "gram"`, and `unitText: "g"` in an ingredient
+description is accepted and returned unchanged by Cookidoo. However, the
+device endpoint returned only `CustomerAnnotations` with
+`IngredientNotation: "150 g Wasser"`. A separately created, linked ingredient
+in the official web editor produced the same device annotation type and
+neither test triggered the green target-weight confirmation.
+
+New uploads now preserve a structured amount for positive whole-gram
+quantities of up to four digits. Uncertain amounts (ranges, fractions,
+other units, and explicitly optional quantities) remain text. This does
+not add heating, motor commands, or promise automatic weighing confirmation.
+The split diagnostic also checks `readback_VOLUME`. Existing recipe updates
+keep their previous write format until the update workflow is separately
+verified.

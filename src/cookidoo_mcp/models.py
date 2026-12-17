@@ -63,6 +63,29 @@ class Ingredient(BaseModel):
         parts = (self.quantity, self.unit, self.name)
         return " ".join(part for part in parts if part)
 
+    def to_description(self) -> str | dict:
+        """Add the live-verified nested VOLUME only for exact whole grams.
+
+        Keep ranges, fractions, non-gram units, and uncertain amounts as text
+        rather than guessing a weight. Cookidoo preserves this information in
+        the recipe view, but currently flattens it in the TM7 device view.
+        """
+        text = self.to_text()
+        if self.unit != "g" or not re.fullmatch(r"[1-9][0-9]{0,3}", self.quantity or ""):
+            return text
+        if re.search(r"\b(optional|nach Bedarf|nach Belieben)\b", self.name, re.IGNORECASE):
+            return text
+        amount = int(self.quantity)
+        return {
+            "text": text,
+            "annotations": [{
+                "type": "VOLUME",
+                "data": {"amount": amount, "unit": "gram", "unitText": "g"},
+                # Whole-gram prefix is ASCII, so this is also a UTF-16 length.
+                "position": {"offset": 0, "length": len(f"{self.quantity} g")},
+            }],
+        }
+
 
 class RecipeStep(BaseModel):
     text: str = Field(min_length=1, description="Step text without settings notation")
@@ -95,6 +118,8 @@ class RecipeStep(BaseModel):
         self,
         ingredients: list[Ingredient],
         used_ingredients: set[int] | None = None,
+        *,
+        include_volume: bool = True,
     ) -> dict:
         annotations = []
         settings = self.settings_text()
@@ -109,7 +134,9 @@ class RecipeStep(BaseModel):
                     "data": tts_data,
                 }
             )
-        annotations.extend(self._ingredient_annotations(ingredients, used_ingredients))
+        annotations.extend(self._ingredient_annotations(
+            ingredients, used_ingredients, include_volume=include_volume
+        ))
         return {
             "type": "STEP",
             "text": self.full_text(),
@@ -133,7 +160,8 @@ class RecipeStep(BaseModel):
         return data
 
     def _ingredient_annotations(
-        self, ingredients: list[Ingredient], used: set[int] | None = None
+        self, ingredients: list[Ingredient], used: set[int] | None = None,
+        *, include_volume: bool = True,
     ) -> list[dict]:
         # Each list entry links at most once per recipe (the shared `used`
         # set), so "Zucker (fuer den Teig)" and "Zucker (fuer die Fuellung)"
@@ -165,9 +193,10 @@ class RecipeStep(BaseModel):
             {
                 "type": "INGREDIENT",
                 "position": {"offset": start, "length": end - start},
-                # Write contract: description is a plain string; Cookidoo
-                # enriches it into {text, annotations} on read.
-                "data": {"description": ingredients[index].to_text()},
+                "data": {"description": (
+                    ingredients[index].to_description() if include_volume
+                    else ingredients[index].to_text()
+                )},
             }
             for index, (start, end) in sorted(spans.items(), key=lambda kv: kv[1])
         ]
@@ -213,14 +242,14 @@ class Recipe(BaseModel):
             raise ValueError("Preparation time cannot exceed total time")
         return self
 
-    def _instructions(self) -> list[dict]:
+    def _instructions(self, *, include_volume: bool = True) -> list[dict]:
         used_ingredients: set[int] = set()
         return [
-            step.to_instruction(self.ingredients, used_ingredients)
+            step.to_instruction(self.ingredients, used_ingredients, include_volume=include_volume)
             for step in self.steps
         ]
 
-    def to_payload(self, thermomix_model: str = "TM7") -> dict:
+    def to_payload(self, thermomix_model: str = "TM7", *, include_volume: bool = True) -> dict:
         return {
             "name": self.name,
             "image": None,
@@ -235,7 +264,7 @@ class Recipe(BaseModel):
                 {"type": "INGREDIENT", "text": ingredient.to_text()}
                 for ingredient in self.ingredients
             ],
-            "instructions": self._instructions(),
+            "instructions": self._instructions(include_volume=include_volume),
             "hints": "\n".join(self.hints),
             "workStatus": "PRIVATE",
             "recipeMetadata": {"requiresAnnotationsCheck": False},

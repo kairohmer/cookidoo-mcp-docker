@@ -120,6 +120,15 @@ async def probe_split(client: CookidooClient, model: str) -> dict[str, int | str
             for node in nodes
         )
         report["readback_TTS"] = "found" if tts_found else "not found"
+        volume_found = any(
+            isinstance(node, dict) and node.get("type") == "VOLUME"
+            and isinstance(node.get("data"), dict)
+            and node["data"].get("amount") == 500
+            and node["data"].get("unit") == "gram"
+            and node["data"].get("unitText") == "g"
+            for node in nodes
+        )
+        report["readback_VOLUME"] = "found" if volume_found else "not found"
     finally:
         report["cleanup"] = "completed" if await client._delete_orphan(recipe_id) else "failed"
     return report

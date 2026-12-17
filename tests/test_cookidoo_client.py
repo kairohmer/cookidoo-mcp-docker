@@ -285,7 +285,15 @@ async def test_split_probe_verifies_stored_content_and_tts(client, no_sleep):
         m.get(url, payload={"recipeContent": {
             "ingredients": [{"text": "500 g Wasser"}],
             "instructions": [
-                {"text": "Das Wasser in den Mixtopf geben."},
+                {"text": "Das Wasser in den Mixtopf geben.", "annotations": [{
+                    "type": "INGREDIENT", "data": {"description": {
+                        "text": "500 g Wasser", "annotations": [{
+                            "type": "VOLUME",
+                            "data": {"amount": 500, "unit": "gram", "unitText": "g"},
+                            "position": {"offset": 0, "length": 5},
+                        }],
+                    }},
+                }]},
                 {"text": "Das Wasser verrühren. 5 Sek./Stufe 2", "annotations": [
                     {"type": "TTS", "data": {"time": 5, "speed": "2"}},
                 ]},
@@ -298,6 +306,7 @@ async def test_split_probe_verifies_stored_content_and_tts(client, no_sleep):
     assert report["readback_manual_step"] == "found"
     assert report["readback_hint"] == "found"
     assert report["readback_TTS"] == "found"
+    assert report["readback_VOLUME"] == "found"
     assert report["cleanup"] == "completed"
     assert client._api.removed == ["r-probe"]
 
