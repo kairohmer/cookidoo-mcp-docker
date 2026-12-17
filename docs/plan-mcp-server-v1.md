@@ -102,3 +102,7 @@ Backlog (nach v1): import_recipe_from_url mit recipe-scrapers (200+ Rezeptseiten
   container locally and verifies MCP tool discovery without credentials. CI also runs
   locked offline tests, lint and runtime dependency audits. Deploy using Dockerfile
   and Compose on the target architecture.
+
+- 2026-12-17: Initial CI audit identified 59 advisories in 11 runtime packages.
+  Targeted lockfile upgrades retain FastMCP 3.x and MCP SDK 1.x; local
+  lint, 112 offline tests and pip-audit passed after the upgrade.
