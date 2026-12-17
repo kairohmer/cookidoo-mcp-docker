@@ -31,6 +31,7 @@ from cookidoo_api import (
 logger = logging.getLogger(__name__)
 
 PROPAGATION_DELAY_SECONDS = 3
+FIELD_PATCH_DELAY_SECONDS = 8
 
 # Image upload flow (reverse-engineered, see docs/plan-recipe-images.md).
 # api_key and upload_preset are publicly visible in the Cookidoo browser
@@ -299,6 +300,8 @@ class CookidooClient:
 
     async def create_custom_recipe(self, name: str, payload: dict) -> dict:
         """Create a custom recipe: POST an empty recipe, then PATCH the content."""
+        if "ingredients" not in payload or "instructions" not in payload:
+            raise ValueError("Recipe payload needs ingredients and instructions")
         create_url = f"{self._base_url}/created-recipes/{self.localization.language}"
         async with self._session.post(
             create_url, json={"recipeName": name}, headers=self._headers()
@@ -310,24 +313,50 @@ class CookidooClient:
             body = await resp.json()
         recipe_id = body["recipeId"]
 
-        # The backend needs a moment to propagate the newly created recipe.
-        await asyncio.sleep(PROPAGATION_DELAY_SECONDS)
+        self._validate_recipe_id(recipe_id)
+
+        # Live tests on cookidoo.de accepted each content field separately
+        # while rejecting a combined PATCH with HTTP 400. The name is already
+        # set by POST; image, visibility and metadata remain server defaults.
+        # Write ingredients before instructions so ingredient annotations can
+        # reference them. Keep the three interdependent time values together.
+        groups = (
+            ("ingredients",),
+            ("instructions",),
+            ("tools",),
+            ("yield",),
+            ("prepTime", "totalTime", "cookTime"),
+            ("hints",),
+        )
         patch_url = f"{create_url}/{recipe_id}"
-        status, text = await self._patch(patch_url, payload)
-        if status in (404, 409) or 500 <= status < 600:
-            logger.warning(
-                "New recipe created; PATCH attempt failed: %s; retrying once",
-                CookidooHTTPError("Writing new recipe (PATCH)", status, text),
-            )
-            await asyncio.sleep(PROPAGATION_DELAY_SECONDS)
-            status, text = await self._patch(patch_url, payload)
-        if status not in (200, 204):
+        try:
+            for keys in groups:
+                patch = {key: payload[key] for key in keys if key in payload}
+                if not patch:
+                    continue
+                await asyncio.sleep(FIELD_PATCH_DELAY_SECONDS)
+                action = f"Writing new recipe (PATCH) [{','.join(keys)}]"
+                status, text = await self._patch(patch_url, patch)
+                if status in (404, 409) or 500 <= status < 600:
+                    logger.warning(
+                        "New recipe field PATCH failed: %s; retrying once",
+                        CookidooHTTPError(action, status, text),
+                    )
+                    await asyncio.sleep(FIELD_PATCH_DELAY_SECONDS)
+                    status, text = await self._patch(patch_url, patch)
+                if status not in (200, 204):
+                    self._raise_for_status(action, status, text)
+        except BaseException as exc:
             cleaned_up = await self._delete_orphan(recipe_id)
             logger.warning(
                 "New recipe PATCH failed; cleanup=%s",
                 "completed" if cleaned_up else "failed",
             )
-            self._raise_for_status("Writing new recipe (PATCH)", status, text)
+            # Do not let the outer auth retry create a duplicate if cleanup
+            # failed. The user can inspect the unfinished recipe manually.
+            if isinstance(exc, CookidooAuthException) and not cleaned_up:
+                raise RuntimeError("New recipe cleanup failed after auth error") from None
+            raise
         return {"recipe_id": recipe_id, "url": self._recipe_url(recipe_id)}
 
     async def update_custom_recipe(self, recipe_id: str, payload: dict) -> dict:

@@ -106,3 +106,19 @@ the new test recipe is targeted, no device is started, and no credentials
 or raw response body are printed. If cleanup fails, remove the named test
 recipe manually in Cookidoo. This diagnostic is not exposed as an MCP tool
 and is not executed against a live account by CI.
+
+Live field probes on the Synology confirmed that ingredients, instructions,
+tools, yield, the three time fields together, and hints each accept a separate
+PATCH. Creation therefore writes these six groups in order, eight seconds apart,
+without removing structured annotations. This is slower (about 50 seconds).
+If the production upload needs verification, run the disposable test instead:
+
+```sh
+/app/.venv/bin/python -m cookidoo_mcp.diagnose_upload --confirm --split
+```
+
+This checks whether ingredient text, a manual step, hints and the structured
+TTS annotation survive the sequence, then removes only its own test recipe.
+Existing recipe updates retain their previous single-request behavior until
+the multi-request write contract has been verified, to avoid partial changes
+to existing recipes.

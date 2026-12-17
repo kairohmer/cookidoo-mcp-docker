@@ -109,10 +109,20 @@ def frozen_time(monkeypatch):
 
 
 async def test_create_custom_recipe_happy_path(client, no_sleep):
-    payload = {"recipeContent": {"name": "Testrezept"}}
+    payload = {
+        "name": "Testrezept", "ingredients": [{"type": "INGREDIENT", "text": "500 g Wasser"}],
+        "instructions": [{"type": "STEP", "text": "Wasser rühren. 5 Sek./Stufe 2",
+                          "annotations": [{"type": "TTS", "position": {"offset": 14, "length": 14},
+                                           "data": {"time": 5, "speed": "2"}}]}],
+        "tools": ["TM7"], "yield": {"value": 2, "unitText": "portion"},
+        "prepTime": 300, "totalTime": 600, "cookTime": 300,
+        "hints": "Test", "image": None, "workStatus": "PRIVATE",
+        "recipeMetadata": {"requiresAnnotationsCheck": False},
+    }
     with aioresponses() as m:
         m.post(CREATED_RECIPES_URL, payload={"recipeId": "r-1"}, **COMPAT)
-        m.patch(f"{CREATED_RECIPES_URL}/r-1", status=204, **COMPAT)
+        for _ in range(6):
+            m.patch(f"{CREATED_RECIPES_URL}/r-1", status=204, **COMPAT)
 
         result = await client.create_custom_recipe("Testrezept", payload)
 
@@ -121,9 +131,17 @@ async def test_create_custom_recipe_happy_path(client, no_sleep):
         assert post_kwargs["headers"]["Authorization"] == "Bearer token-123"
         assert post_kwargs["headers"]["Accept"] == "application/json"
 
-        patch_kwargs = _request_kwargs(m, "PATCH", f"{CREATED_RECIPES_URL}/r-1")[0]
-        assert patch_kwargs["json"] == payload
-        assert patch_kwargs["headers"]["Authorization"] == "Bearer token-123"
+        requests = _request_kwargs(m, "PATCH", f"{CREATED_RECIPES_URL}/r-1")
+        assert [r["json"] for r in requests] == [
+            {"ingredients": payload["ingredients"]},
+            {"instructions": payload["instructions"]},
+            {"tools": payload["tools"]},
+            {"yield": payload["yield"]},
+            {"prepTime": 300, "totalTime": 600, "cookTime": 300},
+            {"hints": "Test"},
+        ]
+        assert all(r["headers"]["Authorization"] == "Bearer token-123" for r in requests)
+        assert client._api.removed == []
 
     assert result == {
         "recipe_id": "r-1",
@@ -137,8 +155,9 @@ async def test_create_accepts_201_created(client, no_sleep):
             CREATED_RECIPES_URL, status=201, payload={"recipeId": "r-4"}, **COMPAT
         )
         m.patch(f"{CREATED_RECIPES_URL}/r-4", status=204, **COMPAT)
+        m.patch(f"{CREATED_RECIPES_URL}/r-4", status=204, **COMPAT)
 
-        result = await client.create_custom_recipe("X", {"recipeContent": {}})
+        result = await client.create_custom_recipe("X", {"ingredients": [], "instructions": []})
 
     assert result["recipe_id"] == "r-4"
 
@@ -148,7 +167,7 @@ async def test_create_raises_auth_exception_on_401(client, no_sleep):
         m.post(CREATED_RECIPES_URL, status=401, body="expired", **COMPAT)
 
         with pytest.raises(CookidooAuthException):
-            await client.create_custom_recipe("X", {"recipeContent": {}})
+            await client.create_custom_recipe("X", {"ingredients": [], "instructions": []})
 
 
 async def test_create_retries_patch_once_then_succeeds(client, no_sleep):
@@ -156,10 +175,11 @@ async def test_create_retries_patch_once_then_succeeds(client, no_sleep):
         m.post(CREATED_RECIPES_URL, payload={"recipeId": "r-2"}, **COMPAT)
         m.patch(f"{CREATED_RECIPES_URL}/r-2", status=500, **COMPAT)
         m.patch(f"{CREATED_RECIPES_URL}/r-2", status=200, **COMPAT)
+        m.patch(f"{CREATED_RECIPES_URL}/r-2", status=200, **COMPAT)
 
-        result = await client.create_custom_recipe("X", {"recipeContent": {}})
+        result = await client.create_custom_recipe("X", {"ingredients": [], "instructions": []})
 
-        assert len(_request_kwargs(m, "PATCH", f"{CREATED_RECIPES_URL}/r-2")) == 2
+        assert len(_request_kwargs(m, "PATCH", f"{CREATED_RECIPES_URL}/r-2")) == 3
     assert result["recipe_id"] == "r-2"
 
 
@@ -170,7 +190,7 @@ async def test_create_raises_when_retry_exhausted(client, no_sleep):
         m.patch(f"{CREATED_RECIPES_URL}/r-3", status=500, body="server error", **COMPAT)
 
         with pytest.raises(RuntimeError) as excinfo:
-            await client.create_custom_recipe("X", {"recipeContent": {}})
+            await client.create_custom_recipe("X", {"ingredients": [], "instructions": []})
 
     assert "500" in str(excinfo.value)
     assert "server error" in str(excinfo.value)
@@ -186,7 +206,7 @@ async def test_create_reports_post_failure_without_exposing_body(client, no_slee
             **COMPAT,
         )
         with pytest.raises(CookidooHTTPError) as exc:
-            await client.create_custom_recipe("X", {})
+            await client.create_custom_recipe("X", {"ingredients": [], "instructions": []})
     message = str(exc.value)
     assert "Creating custom recipe (POST)" in message
     assert "403" in message and "forbidden" in message
@@ -200,16 +220,17 @@ async def test_create_reports_patch_validation_and_cleans_up_without_retry(
     url = f"{CREATED_RECIPES_URL}/private-recipe-id"
     with aioresponses() as m:
         m.post(CREATED_RECIPES_URL, payload={"recipeId": "private-recipe-id"}, **COMPAT)
+        m.patch(url, status=204, **COMPAT)
         m.patch(
             url, status=422,
             payload={"message": "invalid instructions[0].annotations secret-recipe-text"},
             **COMPAT,
         )
         with pytest.raises(CookidooHTTPError) as exc:
-            await client.create_custom_recipe("X", {})
-        assert len(_request_kwargs(m, "PATCH", url)) == 1
+            await client.create_custom_recipe("X", {"ingredients": [], "instructions": []})
+        assert len(_request_kwargs(m, "PATCH", url)) == 2
     message = str(exc.value)
-    assert "Writing new recipe (PATCH)" in message
+    assert "Writing new recipe (PATCH) [instructions]" in message
     assert "422" in message and "instructions,annotations" in message
     assert "invalid" in message and "body=json" in message
     assert "cleanup=completed" in caplog.text
@@ -249,6 +270,34 @@ async def test_diagnostic_probe_stops_on_non_validation_error(client, no_sleep):
         report = await probe(client, "TM7")
         assert len(_request_kwargs(m, "PATCH", url)) == 1
     assert report["PATCH_full"] == 429
+    assert report["cleanup"] == "completed"
+    assert client._api.removed == ["r-probe"]
+
+
+async def test_split_probe_verifies_stored_content_and_tts(client, no_sleep):
+    from cookidoo_mcp.diagnose_upload import probe_split
+
+    url = f"{CREATED_RECIPES_URL}/r-probe"
+    with aioresponses() as m:
+        m.post(CREATED_RECIPES_URL, payload={"recipeId": "r-probe"}, **COMPAT)
+        for _ in range(6):
+            m.patch(url, status=200, **COMPAT)
+        m.get(url, payload={"recipeContent": {
+            "ingredients": [{"text": "500 g Wasser"}],
+            "instructions": [
+                {"text": "Das Wasser in den Mixtopf geben."},
+                {"text": "Das Wasser verrühren. 5 Sek./Stufe 2", "annotations": [
+                    {"type": "TTS", "data": {"time": 5, "speed": "2"}},
+                ]},
+            ],
+            "hints": "Diagnosehinweis",
+        }}, **COMPAT)
+        report = await probe_split(client, "TM7")
+    assert report["upload"] == "completed"
+    assert report["readback_ingredient"] == "found"
+    assert report["readback_manual_step"] == "found"
+    assert report["readback_hint"] == "found"
+    assert report["readback_TTS"] == "found"
     assert report["cleanup"] == "completed"
     assert client._api.removed == ["r-probe"]
 
