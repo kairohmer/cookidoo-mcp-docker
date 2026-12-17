@@ -1,0 +1,36 @@
+# Standalone Docker / Portainer LAN testing. No registry or host port mapping.
+# Set all required variables in Portainer. Use an unused IP outside DHCP.
+services:
+  cookidoo-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      COOKIDOO_EMAIL: "${COOKIDOO_EMAIL:-}"
+      COOKIDOO_PASSWORD: "${COOKIDOO_PASSWORD:-}"
+      COOKIDOO_COUNTRY: "${COOKIDOO_COUNTRY:-de}"
+      COOKIDOO_LANGUAGE: "${COOKIDOO_LANGUAGE:-de-DE}"
+      THERMOMIX_MODEL: TM7
+      MCP_HOST: "0.0.0.0"
+      MCP_PORT: "8000"
+      MCP_ALLOW_UNAUTHENTICATED_HTTP: "false"
+      MCP_LAN_TOKEN_SHA256: "${MCP_LAN_TOKEN_SHA256:?set the token SHA-256 digest}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      cookidoo-lan:
+        ipv4_address: "${MCP_LAN_IP:?set the unused container IP}"
+    dns:
+      - "${MCP_LAN_DNS:-192.168.178.1}"
+networks:
+  cookidoo-lan:
+    driver: macvlan
+    driver_opts:
+      parent: "${MCP_LAN_PARENT:?set the NAS LAN interface}"
+    ipam:
+      config:
+        - subnet: "${MCP_LAN_SUBNET:-192.168.178.0/24}"
+          gateway: "${MCP_LAN_GATEWAY:-192.168.178.1}"

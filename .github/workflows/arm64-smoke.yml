@@ -58,6 +58,29 @@ jobs:
           test "$(docker compose exec -T cookidoo-mcp id -u)" != 0
       - name: Test MCP initialization and tool discovery
         run: python3 scripts/smoke_mcp_http.py
+      - name: Verify Portainer Compose variants
+        env:
+          MCP_LAN_IP: "192.168.178.250"
+          MCP_LAN_PARENT: eth0
+          MCP_NAS_IP: "192.168.178.10"
+          MCP_LAN_TOKEN_SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        run: |
+          docker compose -f docker-compose.portainer.yml config --quiet
+          docker compose -f docker-compose.portainer-bridge.yml config --quiet
+      - name: Test authenticated MCP startup
+        run: |
+          token="$(openssl rand -hex 32)"
+          hash="$(printf '%s' "$token" | sha256sum | cut -d' ' -f1)"
+          export MCP_SMOKE_TOKEN="$token"
+          cat > /tmp/compose-auth.yml <<EOF
+          services:
+            cookidoo-mcp:
+              environment:
+                MCP_LAN_TOKEN_SHA256: "$hash"
+                MCP_ALLOW_UNAUTHENTICATED_HTTP: "false"
+          EOF
+          docker compose -f docker-compose.yml -f /tmp/compose-auth.yml up -d --no-build --force-recreate
+          python3 scripts/smoke_mcp_http.py
       - name: Inspect container status and server logs
         if: always()
         run: |

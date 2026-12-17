@@ -1,6 +1,7 @@
 """Server configuration loaded from environment variables and .env files."""
 
 import os
+import re
 from dataclasses import dataclass
 
 from dotenv import load_dotenv
@@ -29,16 +30,18 @@ class Settings:
     jwt_signing_key: str | None
     state_dir: str | None
     allow_unauthenticated_http: bool = False
+    lan_token_sha256: str | None = None
 
     def validate_http_binding(self) -> None:
         if (
             self.transport == "http"
             and self.host not in ("127.0.0.1", "::1", "localhost")
             and not self.github_client_id
+            and not self.lan_token_sha256
             and not self.allow_unauthenticated_http
         ):
             raise ValueError(
-                "Non-loopback HTTP requires OAuth or explicit "
+                "Non-loopback HTTP requires OAuth, a LAN token or explicit "
                 "MCP_ALLOW_UNAUTHENTICATED_HTTP=true behind a private local boundary"
             )
 
@@ -75,6 +78,11 @@ def load_settings() -> Settings:
     if all(github_values) and not allowed_github_users:
         # Without an allowlist any GitHub account could authorize.
         raise ValueError("ALLOWED_GITHUB_USERS must not be empty when GitHub auth is enabled")
+    lan_token_sha256 = os.getenv("MCP_LAN_TOKEN_SHA256") or None
+    if lan_token_sha256 and not re.fullmatch(r"[0-9a-f]{64}", lan_token_sha256):
+        raise ValueError("MCP_LAN_TOKEN_SHA256 must be a lowercase SHA-256 hex digest")
+    if lan_token_sha256 and any(github_values):
+        raise ValueError("LAN token auth and GitHub OAuth cannot be combined")
     return Settings(
         email=os.getenv("COOKIDOO_EMAIL", ""),
         password=os.getenv("COOKIDOO_PASSWORD", ""),
@@ -92,6 +100,7 @@ def load_settings() -> Settings:
         allowed_github_users=allowed_github_users,
         jwt_signing_key=os.getenv("MCP_JWT_SIGNING_KEY") or None,
         state_dir=os.getenv("MCP_STATE_DIR") or None,
+        lan_token_sha256=lan_token_sha256,
         allow_unauthenticated_http=(
             os.getenv("MCP_ALLOW_UNAUTHENTICATED_HTTP", "").lower() == "true"
         ),

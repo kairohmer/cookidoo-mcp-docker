@@ -44,7 +44,7 @@ _startup_settings = load_settings()
 _auth = build_auth(_startup_settings)
 
 mcp = FastMCP("cookidoo", instructions=SERVER_INSTRUCTIONS, lifespan=_lifespan, auth=_auth)
-if _auth is not None:
+if _startup_settings.github_client_id:
     mcp.add_middleware(GitHubUserAllowlist(_startup_settings.allowed_github_users))
 
 

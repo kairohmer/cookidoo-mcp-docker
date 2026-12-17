@@ -24,6 +24,7 @@ ENV_VARS = [
     "MCP_JWT_SIGNING_KEY",
     "MCP_STATE_DIR",
     "MCP_ALLOW_UNAUTHENTICATED_HTTP",
+    "MCP_LAN_TOKEN_SHA256",
 ]
 
 GITHUB_ENV = {
@@ -163,3 +164,24 @@ def test_oauth_non_loopback_allowed(monkeypatch):
         monkeypatch.setenv(key, value)
     monkeypatch.setenv("MCP_HOST", "::")
     config.load_settings().validate_http_binding()
+
+def test_lan_token_allows_non_loopback(monkeypatch):
+    monkeypatch.setenv("MCP_HOST", "::")
+    monkeypatch.setenv("MCP_LAN_TOKEN_SHA256", "a" * 64)
+    settings = config.load_settings()
+    assert settings.lan_token_sha256 == "a" * 64
+    settings.validate_http_binding()
+
+
+def test_invalid_lan_token_digest_rejected(monkeypatch):
+    monkeypatch.setenv("MCP_LAN_TOKEN_SHA256", "plaintext")
+    with pytest.raises(ValueError, match="SHA-256"):
+        config.load_settings()
+
+
+def test_lan_token_and_github_oauth_mutually_exclusive(monkeypatch):
+    for key, value in GITHUB_ENV.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("MCP_LAN_TOKEN_SHA256", "a" * 64)
+    with pytest.raises(ValueError, match="cannot be combined"):
+        config.load_settings()

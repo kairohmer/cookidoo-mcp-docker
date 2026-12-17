@@ -26,6 +26,11 @@ The recipe model accepts 1–20 servings; e.g. for 30 biscuits use 3 servings
 and include "10 biscuits per serving" in the hints. Turbo and reverse have
 limitations in the Cookidoo annotations; always review the settings on-device.
 
+## Synology / Portainer
+
+See [Portainer LAN deployment](docs/portainer-lan.md) for a dedicated LAN IP
+(macvlan) or a NAS-IP bridge fallback with required bearer authentication.
+
 ## Local setup (recommended)
 
 Requires Docker Compose and an active Cookidoo subscription.

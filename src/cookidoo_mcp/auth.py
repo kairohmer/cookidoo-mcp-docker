@@ -1,10 +1,14 @@
-"""GitHub OAuth for public exposure.
+"""LAN bearer authentication and optional GitHub OAuth.
 
 The FastMCP GitHubProvider authenticates any GitHub account; the allowlist
 middleware narrows that down to the configured users, because this server
 fronts a single private Cookidoo account.
 """
 
+import hashlib
+import hmac
+
+from fastmcp.server.auth import AccessToken, TokenVerifier
 from fastmcp.server.auth.providers.github import GitHubProvider
 from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.middleware import Middleware
@@ -36,8 +40,24 @@ def build_client_storage(settings: Settings):
     )
 
 
-def build_auth(settings: Settings) -> GitHubProvider | None:
-    """Return the OAuth provider, or None when GitHub auth is not configured."""
+class LANTokenVerifier(TokenVerifier):
+    """Verify a high-entropy local bearer token against its SHA-256 digest."""
+
+    def __init__(self, token_sha256: str):
+        super().__init__()
+        self._token_sha256 = token_sha256
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        if not hmac.compare_digest(digest, self._token_sha256):
+            return None
+        return AccessToken(token=token, client_id="lan-client", scopes=[])
+
+
+def build_auth(settings: Settings) -> GitHubProvider | TokenVerifier | None:
+    """Return an explicitly configured authentication provider, otherwise None."""
+    if settings.lan_token_sha256:
+        return LANTokenVerifier(settings.lan_token_sha256)
     if not settings.github_client_id:
         return None
     return GitHubProvider(
