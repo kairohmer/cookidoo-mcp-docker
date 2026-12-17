@@ -1,8 +1,6 @@
 name: ARM64 container smoke test
 
 on:
-  push:
-    branches: ["feature/secure-cookidoo-mcp"]
   pull_request:
     branches: [main]
   workflow_dispatch:

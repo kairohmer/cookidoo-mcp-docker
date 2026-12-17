@@ -1,7 +1,7 @@
 """Smoke-test the local HTTP MCP API without credentials or tool execution."""
 import json
-import socket
 import time
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 URL = "http://127.0.0.1:8000/mcp"
@@ -50,16 +50,7 @@ def post(message, session=None, protocol=None):
 
 
 def main():
-    for _ in range(60):
-        try:
-            with socket.create_connection(("127.0.0.1", 8000), timeout=1):
-                break
-        except OSError:
-            time.sleep(1)
-    else:
-        raise RuntimeError("Container did not open port 8000 within 60 seconds")
-
-    result, session = post({
+    initialize = {
         "jsonrpc": "2.0",
         "id": 1,
         "method": "initialize",
@@ -68,7 +59,21 @@ def main():
             "capabilities": {},
             "clientInfo": {"name": "arm64-ci-smoke", "version": "1.0"},
         },
-    })
+    }
+    # Docker's port proxy may accept a connection before Uvicorn is listening.
+    # Retry only transient transport errors, not an actual MCP/protocol failure.
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            result, session = post(initialize)
+            break
+        except HTTPError:
+            raise
+        except (URLError, OSError) as exc:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("MCP server did not start within 60 seconds") from exc
+            print(f"Waiting for MCP server: {exc}", flush=True)
+            time.sleep(1)
     protocol = result["protocolVersion"]
     print(f"Server: {result['serverInfo']}; protocol={protocol}", flush=True)
     assert result["serverInfo"]["name"] == "cookidoo"
