@@ -83,10 +83,8 @@ temperature = 120, speed = 1, reverse = true.
 
 ## 5. Rezeptfoto (optional)
 
-- `upload_recipe` akzeptiert optional `image_url` oder `image_base64`
-  (genau eine Quelle). Fuer bestehende Rezepte gibt es das Tool
-  `set_recipe_image(recipe_id, ...)`.
-- `image_url`: nur https; der Server laedt das Bild selbst herunter.
+- Für Fotos nur `image_base64` verwenden. Externe URLs sind deaktiviert.
+  Bei vorhandenen Rezepten `set_recipe_image(recipe_id, ...)` nutzen.
 - `image_base64`: JPEG oder PNG, mit oder ohne data-URI-Praefix, maximal
   10 MB. Das Bild vor der Einbettung auf ca. 800px verkleinern
   (JPEG, Qualitaet ca. 70).
@@ -103,6 +101,10 @@ temperature = 120, speed = 1, reverse = true.
    um Freigabe bitten.
 3. Erst nach der ausdruecklichen Freigabe des Benutzers `upload_recipe`
    aufrufen. Niemals ohne Freigabe hochladen.
+4. Zum Bearbeiten zuerst `get_custom_recipe` abrufen, Angaben übernehmen,
+   Änderungen anzeigen und freigeben lassen. Dann `update_recipe` mit
+   vollständigen Zutaten, Schritten, Portionen und Zeiten verwenden.
+   Bei Gebäck sind zum Beispiel 3 Portionen à 10 Plätzchen möglich.
 """
 
 SERVER_INSTRUCTIONS = """\
@@ -118,11 +120,13 @@ Die wichtigsten Regeln:
   ("das Mehl", nicht "200 g Mehl"). Mengen nur in der Zutatenliste.
 - Schritte im Imperativ, mit Verb beginnend, eine Aktion pro Schritt;
   das Gefaess heisst "Mixtopf", nie "Thermomix".
-- Rezeptfoto optional: upload_recipe akzeptiert image_url (nur https) oder
+- Rezeptfoto optional: upload_recipe akzeptiert nur
   image_base64 (JPEG/PNG, max. 10 MB, genau eine Quelle; vorher auf ca.
   800px verkleinern, JPEG Qualitaet ca. 70, mindestens 80x80 Pixel).
   Fuer bestehende Rezepte set_recipe_image nutzen. Ein Bildfehler bricht
   den Upload nicht ab (image_warning im Ergebnis).
 - Das fertige Rezept dem Benutzer zeigen und erst nach dessen
   ausdruecklicher Freigabe upload_recipe aufrufen.
+- Bestehende Rezepte zuerst lesen, Änderung anzeigen und nach Freigabe
+  update_recipe aufrufen. Vollständige Zutaten und Schritte übergeben.
 """

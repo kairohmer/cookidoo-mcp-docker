@@ -28,6 +28,19 @@ class Settings:
     allowed_github_users: frozenset[str]
     jwt_signing_key: str | None
     state_dir: str | None
+    allow_unauthenticated_http: bool = False
+
+    def validate_http_binding(self) -> None:
+        if (
+            self.transport == "http"
+            and self.host not in ("127.0.0.1", "::1", "localhost")
+            and not self.github_client_id
+            and not self.allow_unauthenticated_http
+        ):
+            raise ValueError(
+                "Non-loopback HTTP requires OAuth or explicit "
+                "MCP_ALLOW_UNAUTHENTICATED_HTTP=true behind a private local boundary"
+            )
 
 
 def load_settings() -> Settings:
@@ -79,4 +92,7 @@ def load_settings() -> Settings:
         allowed_github_users=allowed_github_users,
         jwt_signing_key=os.getenv("MCP_JWT_SIGNING_KEY") or None,
         state_dir=os.getenv("MCP_STATE_DIR") or None,
+        allow_unauthenticated_http=(
+            os.getenv("MCP_ALLOW_UNAUTHENTICATED_HTTP", "").lower() == "true"
+        ),
     )

@@ -9,3 +9,8 @@ docs/
 tests/
 README.md
 CLAUDE.md
+
+# Local credentials and OAuth state must never enter the build context.
+.env.*
+state/
+ssl/

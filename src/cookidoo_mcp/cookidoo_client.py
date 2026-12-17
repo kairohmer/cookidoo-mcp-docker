@@ -1,7 +1,6 @@
 """Cookidoo access layer.
 
-Thin adapter over cookidoo-api plus raw HTTP calls for the two operations
-the released library (0.17.2) lacks: creating and listing custom recipes.
+Thin adapter over cookidoo-api plus raw HTTP calls to create, read and edit custom recipes.
 
 Note on authentication: cookidoo-api 0.17.2 logs in via a browser-style
 OAuth2 flow and stores session cookies in the shared aiohttp session, so the
@@ -13,6 +12,7 @@ available it is additionally sent as an Authorization header.
 import asyncio
 import base64
 import logging
+import re
 import time
 from typing import Any, NoReturn
 from urllib.parse import urlparse
@@ -136,7 +136,7 @@ def _fill_transformation(value: Any) -> Any:
 async def _read_error_snippet(resp: aiohttp.ClientResponse) -> str:
     """Read at most 4 KiB of an error body.
 
-    Used for responses from foreign hosts (image downloads, Cloudinary),
+    Used for responses from the photo upload service (Cloudinary),
     whose error bodies are untrusted and must not be buffered in full or
     embedded verbatim into exception messages.
     """
@@ -179,7 +179,7 @@ class CookidooClient:
 
     async def login(self) -> None:
         """Log in to Cookidoo, creating the shared aiohttp session."""
-        session = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True))
+        session = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar())
         try:
             options = await get_localization_options(
                 country=self._country, language=self._language
@@ -277,10 +277,32 @@ class CookidooClient:
                 )
         return {"recipe_id": recipe_id, "url": self._recipe_url(recipe_id)}
 
+    async def update_custom_recipe(self, recipe_id: str, payload: dict) -> dict:
+        """Replace recipe content in place without touching its photo or status."""
+        self._validate_recipe_id(recipe_id)
+        # Reuse the same write contract as creation, but omit fields that must
+        # stay untouched on existing recipes (photo, visibility and metadata).
+        writable = {
+            "name", "tools", "yield", "prepTime", "totalTime",
+            "ingredients", "instructions", "hints",
+        }
+        patch = {key: value for key, value in payload.items() if key in writable}
+        url = f"{self._base_url}/created-recipes/{self.localization.language}/{recipe_id}"
+        status, body = await self._patch(url, patch)
+        if status not in (200, 204):
+            self._raise_for_status("Updating custom recipe", status, body)
+        return {"recipe_id": recipe_id, "url": self._recipe_url(recipe_id)}
+
+    @staticmethod
+    def _validate_recipe_id(recipe_id: str) -> None:
+        # The ID is an opaque path segment, never an arbitrary URL or path.
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", recipe_id):
+            raise ValueError("Invalid custom recipe ID")
+
     def _raise_for_status(self, action: str, status: int, text: str) -> NoReturn:
         """Raise for a failed raw request against an authenticated Cookidoo
         endpoint; there a 401 means the session has expired. Never use this
-        for foreign hosts (image downloads, Cloudinary), whose 401 says
+        for the photo upload service (Cloudinary), whose 401 says
         nothing about the Cookidoo session."""
         message = f"{action} failed with status {status}: {text}"
         if status == 401:
@@ -320,6 +342,7 @@ class CookidooClient:
         The plain GET only returns a simplified schema.org view; the vendor
         Accept header switches to the complete document.
         """
+        self._validate_recipe_id(recipe_id)
         url = f"{self._base_url}/created-recipes/{self.localization.language}/{recipe_id}"
         headers = self._headers()
         headers["Accept"] = FULL_VIEW_ACCEPT
@@ -338,6 +361,7 @@ class CookidooClient:
         Used by e2e tests as the oracle that TTS annotations survived the
         upload (Type CustomerAnnotations vs degraded CustomerText).
         """
+        self._validate_recipe_id(recipe_id)
         url = (
             f"{self._base_url}/created-recipes/{self.localization.language}"
             f"/device/recipes/{recipe_id}"
@@ -364,14 +388,12 @@ class CookidooClient:
         live on cookidoo.de (test_image_roundtrip): the remaining fields
         survive untouched.
         """
-        if (image_url is None) == (image_base64 is None):
-            raise ValueError(
-                "Provide exactly one image source: image_url or image_base64"
-            )
+        self._validate_recipe_id(recipe_id)
         if image_url is not None:
-            data = await self._download_image(image_url)
-        else:
-            data = _decode_base64_image(image_base64)
+            raise ValueError("Remote image URLs are disabled; use image_base64")
+        if image_base64 is None:
+            raise ValueError("Provide image_base64")
+        data = _decode_base64_image(image_base64)
         extension, content_type = _detect_image_format(data)
         dimensions = _image_dimensions(data)
         if dimensions and min(dimensions) < MIN_IMAGE_DIMENSION:
@@ -404,41 +426,6 @@ class CookidooClient:
                 f"{IMAGE_DISPLAY_BASE_URL}/{IMAGE_TRANSFORMATION}/{image}"
             ),
         }
-
-    async def _download_image(self, image_url: str) -> bytes:
-        """Download an image over https, capping the size while reading."""
-        if urlparse(image_url).scheme != "https":
-            raise ValueError(f"image_url must use https, got {image_url!r}")
-        # No auth headers: this request goes to a foreign host.
-        async with self._session.get(image_url) as resp:
-            # aiohttp follows redirects across schemes, so the https-only
-            # rule must hold for every hop, not just the initial URL.
-            if resp.url.scheme != "https" or any(
-                entry.url.scheme != "https" for entry in resp.history
-            ):
-                raise ValueError(
-                    f"image_url must use https, but {image_url!r} "
-                    f"redirected to {str(resp.url)!r}"
-                )
-            if resp.status != 200:
-                # Not a Cookidoo endpoint: a 401 here is no session expiry
-                # and must not go through the 401-aware _raise_for_status.
-                snippet = await _read_error_snippet(resp)
-                raise RuntimeError(
-                    f"Downloading image from {image_url} failed "
-                    f"with status {resp.status}: {snippet}"
-                )
-            chunks: list[bytes] = []
-            total = 0
-            async for chunk in resp.content.iter_chunked(64 * 1024):
-                total += len(chunk)
-                if total > MAX_IMAGE_BYTES:
-                    raise ValueError(
-                        f"Image download from {image_url} exceeded "
-                        f"the maximum of {MAX_IMAGE_BYTES} bytes"
-                    )
-                chunks.append(chunk)
-        return b"".join(chunks)
 
     async def _fetch_image_signature(self, timestamp: int) -> str:
         """Fetch the Cloudinary upload signature from Cookidoo."""

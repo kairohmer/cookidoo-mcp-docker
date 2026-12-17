@@ -22,6 +22,8 @@ ENV_VARS = [
     "MCP_BASE_URL",
     "ALLOWED_GITHUB_USERS",
     "MCP_JWT_SIGNING_KEY",
+    "MCP_STATE_DIR",
+    "MCP_ALLOW_UNAUTHENTICATED_HTTP",
 ]
 
 GITHUB_ENV = {
@@ -146,3 +148,18 @@ def test_guidance_constants():
     assert guidance.SERVER_INSTRUCTIONS
     assert "Mixtopf" in guidance.RECIPE_GUIDE
     assert "Stufe" in guidance.RECIPE_GUIDE
+
+
+def test_non_loopback_requires_explicit_auth(monkeypatch):
+    monkeypatch.setenv("MCP_HOST", "::")
+    with pytest.raises(ValueError, match="requires OAuth"):
+        config.load_settings().validate_http_binding()
+    monkeypatch.setenv("MCP_ALLOW_UNAUTHENTICATED_HTTP", "true")
+    config.load_settings().validate_http_binding()
+
+
+def test_oauth_non_loopback_allowed(monkeypatch):
+    for key, value in GITHUB_ENV.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("MCP_HOST", "::")
+    config.load_settings().validate_http_binding()

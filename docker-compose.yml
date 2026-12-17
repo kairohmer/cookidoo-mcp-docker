@@ -1,15 +1,18 @@
 services:
   cookidoo-mcp:
     build: .
-    image: cookidoo-mcp:latest
+    image: cookidoo-mcp:local
     restart: unless-stopped
     env_file: .env
     environment:
       MCP_HOST: "::"
-      # For https, mount your certificate below and uncomment:
-      # MCP_SSL_CERTFILE: /ssl/fullchain.pem
-      # MCP_SSL_KEYFILE: /ssl/privkey.pem
-    # volumes:
-    #   - /path/to/ssl:/ssl:ro
+      # Docker requires a non-loopback container bind. Only the host's
+      # loopback is published; use SSH forwarding from a trusted client.
+      MCP_ALLOW_UNAUTHENTICATED_HTTP: "true"
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Do not mount the Docker socket, NAS shares or host network.

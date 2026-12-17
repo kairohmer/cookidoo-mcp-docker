@@ -89,3 +89,14 @@ Backlog (nach v1): import_recipe_from_url mit recipe-scrapers (200+ Rezeptseiten
 - https://github.com/miaucl/cookidoo-api (Releases, PR #179, PR #222, const.py, docs/raw-api-requests/)
 - https://gofastmcp.com (running-server, prompts, resources, tests) und PyPI fastmcp 3.4.4
 - https://github.com/Xdev22/cookidoo-mcp (models.py: TTS/INGREDIENT-Annotationen, server.py: Wording-Regeln, constants.py: Vorwerk-Richtwerte)
+
+## Local fork hardening
+
+- Recipe-only MCP surface; destructive and unrelated tools removed.
+- Full content update in place via the existing custom-recipe PATCH contract,
+  omitting image/status fields; live verification pending.
+- Disable URL-based image fetching at the client and MCP level.
+- Localhost-only Compose publication, explicit non-loopback auth guard,
+  and non-root container with dropped capabilities.
+- Locked offline tests in CI, runtime dependency audit, and multiarch builds;
+  image publication restricted to default branch / version tags.
