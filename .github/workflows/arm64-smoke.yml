@@ -1,4 +1,4 @@
-name: ARM64 container smoke test
+name: Local container and offline checks
 
 on:
   pull_request:
@@ -13,18 +13,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  arm64-smoke:
-    runs-on: ubuntu-24.04-arm
+  container-smoke:
+    name: Container smoke (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            machine: aarch64
+          - runner: ubuntu-24.04
+            arch: amd64
+            machine: x86_64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Confirm native ARM64 runner
+      - name: Confirm native runner
         run: |
           set -eux
           uname -m
-          test "$(uname -m)" = aarch64
+          test "$(uname -m)" = ${{ matrix.machine }}
           docker version
           docker compose version
       - name: Build application image locally
@@ -41,9 +52,9 @@ jobs:
           test -n "$cid"
           iid="$(docker inspect --format '{{.Image}}' "$cid")"
           docker image inspect --format 'Image={{.Id}} platform={{.Os}}/{{.Architecture}} size={{.Size}}' "$iid"
-          test "$(docker image inspect --format '{{.Architecture}}' "$iid")" = arm64
+          test "$(docker image inspect --format '{{.Architecture}}' "$iid")" = ${{ matrix.arch }}
           docker compose ps
-          test "$(docker compose exec -T cookidoo-mcp uname -m)" = aarch64
+          test "$(docker compose exec -T cookidoo-mcp uname -m)" = ${{ matrix.machine }}
           test "$(docker compose exec -T cookidoo-mcp id -u)" != 0
       - name: Test MCP initialization and tool discovery
         run: python3 scripts/smoke_mcp_http.py
@@ -59,3 +70,36 @@ jobs:
       - name: Clean up
         if: always()
         run: docker compose down --volumes --rmi local
+
+  offline-checks:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      COOKIDOO_EMAIL: ""
+      COOKIDOO_PASSWORD: ""
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      - name: Install locked development dependencies
+        id: sync
+        run: uv sync --locked --python 3.13
+      - name: Lint
+        run: uv run --locked ruff check src tests scripts
+      - name: Run offline tests
+        if: steps.sync.outcome == 'success' && !cancelled()
+        run: uv run --locked pytest -q -m 'not e2e'
+
+  dependency-audit:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      - name: Export locked runtime dependencies
+        run: uv export --locked --no-dev --no-emit-project --no-hashes > requirements-audit.txt
+      - name: Audit locked runtime dependencies
+        run: uvx --python 3.13 pip-audit==2.9.0 --no-deps --disable-pip -r requirements-audit.txt

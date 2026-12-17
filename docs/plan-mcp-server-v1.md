@@ -98,7 +98,7 @@ Backlog (nach v1): import_recipe_from_url mit recipe-scrapers (200+ Rezeptseiten
 - Disable URL-based image fetching at the client and MCP level.
 - Localhost-only Compose publication, explicit non-loopback auth guard,
   and non-root container with dropped capabilities.
-- No application image publication in this fork. ARM64 CI builds and starts the
-  container locally and verifies MCP tool discovery without credentials. Build locally
-  using Dockerfile and Compose on the target architecture; run locked offline
-  tests and dependency audits locally.
+- No application image publication in this fork. ARM64 and AMD64 CI builds and starts the
+  container locally and verifies MCP tool discovery without credentials. CI also runs
+  locked offline tests, lint and runtime dependency audits. Deploy using Dockerfile
+  and Compose on the target architecture.
