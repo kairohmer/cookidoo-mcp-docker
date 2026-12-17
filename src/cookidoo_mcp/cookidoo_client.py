@@ -12,6 +12,7 @@ available it is additionally sent as an Authorization header.
 import asyncio
 import base64
 import logging
+import json
 import re
 import time
 from typing import Any, NoReturn
@@ -45,6 +46,51 @@ MIN_IMAGE_DIMENSION = 80
 IMAGE_TRANSFORMATION = "t_web_rdp_recipe_584x480"
 IMAGE_DISPLAY_BASE_URL = "https://ugc.assets.tmecosys.com/image/upload"
 FULL_VIEW_ACCEPT = "application/vnd.vorwerk.customer-recipe.full+json"
+
+
+# Only fixed vocabulary derived from the recipe schema may leave the client.
+# Never forward arbitrary response text, even if it looks like a validation
+# message: it may contain account details, cookies or the submitted recipe.
+_ERROR_FIELDS = (
+    "recipeName", "recipeMetadata", "workStatus", "name", "tools", "yield",
+    "unitText", "prepTime", "cookTime", "totalTime", "ingredients",
+    "instructions", "hints", "annotations", "missedUsages", "position",
+    "offset", "length", "description", "speed", "temperature", "time",
+)
+_ERROR_HINTS = (
+    "validation", "invalid", "required", "unsupported", "maximum", "minimum",
+    "too long", "too many", "not found", "conflict", "forbidden",
+    "unauthorized", "rate limit", "quota", "subscription", "server error",
+)
+
+
+class CookidooHTTPError(RuntimeError):
+    """An HTTP failure with a deliberately sanitized diagnostic message."""
+
+    def __init__(self, action: str, status: int, body: str) -> None:
+        self.status = status
+        snippet = body[:8192].strip()
+        if not snippet:
+            body_format = "empty"
+        elif snippet.startswith("<"):
+            body_format = "markup"
+        else:
+            try:
+                json.loads(snippet)
+                body_format = "json"
+            except (ValueError, RecursionError):
+                body_format = "text"
+        # These are keyword hints, not confirmed error paths or reasons.
+        def matches(words: tuple[str, ...]) -> str:
+            return ",".join(
+                word for word in words
+                if re.search(rf"(?<!\w){re.escape(word)}(?!\w)", snippet, re.IGNORECASE)
+            ) or "none"
+
+        super().__init__(
+            f"{action} failed with status {status}; body={body_format}; "
+            f"field_hints={matches(_ERROR_FIELDS)}; reason_hints={matches(_ERROR_HINTS)}"
+        )
 
 
 def _detect_image_format(data: bytes) -> tuple[str, str]:
@@ -258,7 +304,7 @@ class CookidooClient:
         ) as resp:
             if not 200 <= resp.status < 300:
                 self._raise_for_status(
-                    "Creating custom recipe", resp.status, await resp.text()
+                    "Creating custom recipe (POST)", resp.status, await resp.text()
                 )
             body = await resp.json()
         recipe_id = body["recipeId"]
@@ -267,14 +313,20 @@ class CookidooClient:
         await asyncio.sleep(PROPAGATION_DELAY_SECONDS)
         patch_url = f"{create_url}/{recipe_id}"
         status, text = await self._patch(patch_url, payload)
-        if status not in (200, 204):
+        if status in (404, 409) or 500 <= status < 600:
+            logger.warning(
+                "New recipe created; PATCH attempt failed: %s; retrying once",
+                CookidooHTTPError("Writing new recipe (PATCH)", status, text),
+            )
             await asyncio.sleep(PROPAGATION_DELAY_SECONDS)
             status, text = await self._patch(patch_url, payload)
-            if status not in (200, 204):
-                await self._delete_orphan(recipe_id)
-                self._raise_for_status(
-                    f"Updating custom recipe {recipe_id}", status, text
-                )
+        if status not in (200, 204):
+            cleaned_up = await self._delete_orphan(recipe_id)
+            logger.warning(
+                "New recipe PATCH failed; cleanup=%s",
+                "completed" if cleaned_up else "failed",
+            )
+            self._raise_for_status("Writing new recipe (PATCH)", status, text)
         return {"recipe_id": recipe_id, "url": self._recipe_url(recipe_id)}
 
     async def update_custom_recipe(self, recipe_id: str, payload: dict) -> dict:
@@ -290,7 +342,7 @@ class CookidooClient:
         url = f"{self._base_url}/created-recipes/{self.localization.language}/{recipe_id}"
         status, body = await self._patch(url, patch)
         if status not in (200, 204):
-            self._raise_for_status("Updating custom recipe", status, body)
+            self._raise_for_status("Updating existing recipe (PATCH)", status, body)
         return {"recipe_id": recipe_id, "url": self._recipe_url(recipe_id)}
 
     @staticmethod
@@ -304,17 +356,20 @@ class CookidooClient:
         endpoint; there a 401 means the session has expired. Never use this
         for the photo upload service (Cloudinary), whose 401 says
         nothing about the Cookidoo session."""
-        message = f"{action} failed with status {status}: {text}"
+        failure = CookidooHTTPError(action, status, text)
         if status == 401:
-            raise CookidooAuthException(message)
-        raise RuntimeError(message)
+            logger.warning("%s", failure)
+            raise CookidooAuthException(str(failure))
+        raise failure
 
-    async def _delete_orphan(self, recipe_id: str) -> None:
+    async def _delete_orphan(self, recipe_id: str) -> bool:
         """Best-effort removal of the empty recipe left over by a failed PATCH."""
         try:
             await self.api.remove_custom_recipe(recipe_id)
         except Exception:
-            logger.warning("Could not delete orphaned custom recipe %s", recipe_id)
+            logger.warning("Could not delete newly created recipe after failed PATCH")
+            return False
+        return True
 
     async def _patch(self, url: str, payload: dict) -> tuple[int, str]:
         async with self._session.patch(
@@ -349,7 +404,7 @@ class CookidooClient:
         async with self._session.get(url, headers=headers) as resp:
             if resp.status != 200:
                 self._raise_for_status(
-                    f"Reading custom recipe {recipe_id}", resp.status, await resp.text()
+                    "Reading custom recipe (GET)", resp.status, await resp.text()
                 )
             # The response content type is the vendor type, not application/json.
             body = await resp.json(content_type=None)
@@ -369,7 +424,7 @@ class CookidooClient:
         async with self._session.get(url, headers=self._headers()) as resp:
             if resp.status != 200:
                 self._raise_for_status(
-                    f"Reading device recipe {recipe_id}", resp.status, await resp.text()
+                    "Reading device recipe (GET)", resp.status, await resp.text()
                 )
             return await resp.json(content_type=None)
 
@@ -417,7 +472,7 @@ class CookidooClient:
         )
         if status not in (200, 204):
             self._raise_for_status(
-                f"Setting image on custom recipe {recipe_id}", status, text
+                "Setting image on custom recipe (PATCH)", status, text
             )
         return {
             "recipe_id": recipe_id,

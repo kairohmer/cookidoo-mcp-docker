@@ -17,7 +17,7 @@ from aioresponses import aioresponses
 from cookidoo_api import CookidooAuthException
 from yarl import URL
 
-from cookidoo_mcp.cookidoo_client import CookidooClient
+from cookidoo_mcp.cookidoo_client import CookidooClient, CookidooHTTPError
 
 BASE = "https://cookidoo.de"
 LANG = "de-DE"
@@ -176,6 +176,46 @@ async def test_create_raises_when_retry_exhausted(client, no_sleep):
     assert "server error" in str(excinfo.value)
     # The empty recipe created by the POST must not be left orphaned.
     assert client._api.removed == ["r-3"]
+
+
+async def test_create_reports_post_failure_without_exposing_body(client, no_sleep):
+    with aioresponses() as m:
+        m.post(
+            CREATED_RECIPES_URL, status=403,
+            payload={"message": "forbidden user@example.com secret-cookie"},
+            **COMPAT,
+        )
+        with pytest.raises(CookidooHTTPError) as exc:
+            await client.create_custom_recipe("X", {})
+    message = str(exc.value)
+    assert "Creating custom recipe (POST)" in message
+    assert "403" in message and "forbidden" in message
+    assert "user@example.com" not in message and "secret-cookie" not in message
+    assert client._api.removed == []
+
+
+async def test_create_reports_patch_validation_and_cleans_up_without_retry(
+    client, no_sleep, caplog,
+):
+    url = f"{CREATED_RECIPES_URL}/private-recipe-id"
+    with aioresponses() as m:
+        m.post(CREATED_RECIPES_URL, payload={"recipeId": "private-recipe-id"}, **COMPAT)
+        m.patch(
+            url, status=422,
+            payload={"message": "invalid instructions[0].annotations secret-recipe-text"},
+            **COMPAT,
+        )
+        with pytest.raises(CookidooHTTPError) as exc:
+            await client.create_custom_recipe("X", {})
+        assert len(_request_kwargs(m, "PATCH", url)) == 1
+    message = str(exc.value)
+    assert "Writing new recipe (PATCH)" in message
+    assert "422" in message and "instructions,annotations" in message
+    assert "invalid" in message and "body=json" in message
+    assert "cleanup=completed" in caplog.text
+    for secret in ("secret-recipe-text", "private-recipe-id"):
+        assert secret not in message and secret not in caplog.text
+    assert client._api.removed == ["private-recipe-id"]
 
 
 async def test_list_custom_recipes_normalizes_entries(client):

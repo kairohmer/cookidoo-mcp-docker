@@ -6,6 +6,7 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
 from cookidoo_mcp import server
+from cookidoo_mcp.cookidoo_client import CookidooHTTPError
 from cookidoo_mcp.guidance import RECIPE_GUIDE
 from cookidoo_mcp.server import mcp, set_client
 
@@ -336,6 +337,28 @@ async def test_error_does_not_expose_backend_details():
         with pytest.raises(ToolError, match="Cookidoo") as exc:
             await client.call_tool("list_custom_recipes", {})
     assert "sensitive backend details" not in str(exc.value)
+
+
+async def test_upload_error_returns_safe_http_diagnostics(monkeypatch, caplog):
+    fake = install_fake()
+
+    async def fail_upload(*args):
+        raise CookidooHTTPError(
+            "Writing new recipe (PATCH)", 400,
+            '{"message":"invalid annotations; private-recipe-content secret-token"}',
+        )
+
+    monkeypatch.setattr(fake, "create_custom_recipe", fail_upload)
+    async with Client(mcp) as client:
+        with pytest.raises(ToolError, match="400") as exc:
+            await client.call_tool("upload_recipe", {
+                "name": "Test", "ingredients": [{"name": "Mehl"}],
+                "steps": [{"text": "Mehl zugeben."}],
+            })
+    assert "PATCH" in str(exc.value) and "annotations" in str(exc.value)
+    assert "PATCH" in caplog.text and "400" in caplog.text
+    for secret in ("private-recipe-content", "secret-token"):
+        assert secret not in str(exc.value) and secret not in caplog.text
 
 
 async def test_url_image_rejected_before_create():

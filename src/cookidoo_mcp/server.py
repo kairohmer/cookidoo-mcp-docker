@@ -14,7 +14,7 @@ from fastmcp.exceptions import ToolError
 
 from cookidoo_mcp.auth import GitHubUserAllowlist, build_auth
 from cookidoo_mcp.config import load_settings
-from cookidoo_mcp.cookidoo_client import CookidooClient
+from cookidoo_mcp.cookidoo_client import CookidooClient, CookidooHTTPError
 from cookidoo_mcp.guidance import RECIPE_GUIDE, SERVER_INSTRUCTIONS
 from cookidoo_mcp.models import Ingredient, Recipe, RecipeStep
 
@@ -89,6 +89,11 @@ def _tool_errors(func):
                 if _client is not None:
                     await _client.invalidate()
                 return await func(*args, **kwargs)
+        except CookidooHTTPError as exc:
+            # This exception contains only the HTTP status, fixed operation
+            # names and allowlisted diagnostic keywords, never the raw body.
+            logger.warning("Cookidoo call in %s failed: %s", func.__name__, exc)
+            raise ToolError(f"Cookidoo-Fehler in {func.__name__}: {exc}") from None
         except (CookidooException, aiohttp.ClientError, RuntimeError, ValueError) as exc:
             logger.warning("Cookidoo call in %s failed (%s)", func.__name__, type(exc).__name__)
             # Do not expose remote response bodies or credential-bearing exceptions.
