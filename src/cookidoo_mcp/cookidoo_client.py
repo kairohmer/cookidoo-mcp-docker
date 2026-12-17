@@ -61,6 +61,7 @@ _ERROR_HINTS = (
     "validation", "invalid", "required", "unsupported", "maximum", "minimum",
     "too long", "too many", "not found", "conflict", "forbidden",
     "unauthorized", "rate limit", "quota", "subscription", "server error",
+    "bad request", "malformed", "constraint", "schema", "unprocessable",
 )
 
 
@@ -335,7 +336,7 @@ class CookidooClient:
         # Reuse the same write contract as creation, but omit fields that must
         # stay untouched on existing recipes (photo, visibility and metadata).
         writable = {
-            "name", "tools", "yield", "prepTime", "totalTime",
+            "name", "tools", "yield", "prepTime", "cookTime", "totalTime",
             "ingredients", "instructions", "hints",
         }
         patch = {key: value for key, value in payload.items() if key in writable}

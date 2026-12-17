@@ -7,7 +7,7 @@ models render the German Thermomix notation and compute all annotation offsets.
 import re
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, model_validator
 
 Temperature = Annotated[int, Field(ge=37, le=120)] | Literal["varoma"]
 
@@ -114,7 +114,6 @@ class RecipeStep(BaseModel):
             "type": "STEP",
             "text": self.full_text(),
             "annotations": annotations,
-            "missedUsages": [],
         }
 
     def _tts_data(self) -> dict:
@@ -208,6 +207,12 @@ class Recipe(BaseModel):
     total_time_minutes: int = Field(default=60, ge=1, le=1440)
     hints: list[str] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def _validate_recipe_times(self) -> "Recipe":
+        if self.prep_time_minutes > self.total_time_minutes:
+            raise ValueError("Preparation time cannot exceed total time")
+        return self
+
     def _instructions(self) -> list[dict]:
         used_ingredients: set[int] = set()
         return [
@@ -223,7 +228,8 @@ class Recipe(BaseModel):
             "tools": [thermomix_model],
             "yield": {"value": self.servings, "unitText": "portion"},
             "prepTime": self.prep_time_minutes * 60,
-            "cookTime": 0,
+            # Cookidoo's current write contract uses total minus active time.
+            "cookTime": (self.total_time_minutes - self.prep_time_minutes) * 60,
             "totalTime": self.total_time_minutes * 60,
             "ingredients": [
                 {"type": "INGREDIENT", "text": ingredient.to_text()}

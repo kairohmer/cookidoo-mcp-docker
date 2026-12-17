@@ -86,6 +86,20 @@ class TestValidation:
     def test_speed_lowest_half_step_is_valid(self):
         assert make_step(speed=0.5).settings_text() == "Stufe 0,5"
 
+    def test_recipe_rejects_prep_time_greater_than_total_time(self):
+        with pytest.raises(ValidationError, match="Preparation time"):
+            Recipe(
+                name="Test", ingredients=[Ingredient(name="Wasser")],
+                steps=[make_step()], prep_time_minutes=20, total_time_minutes=10,
+            )
+
+    def test_equal_active_and_total_times_have_zero_cook_time(self):
+        recipe = Recipe(
+            name="Test", ingredients=[Ingredient(name="Wasser")],
+            steps=[make_step()], prep_time_minutes=10, total_time_minutes=10,
+        )
+        assert recipe.to_payload()["cookTime"] == 0
+
     def test_recipe_needs_ingredients_and_steps(self):
         with pytest.raises(ValidationError):
             Recipe(name="Leer", ingredients=[], steps=[])
@@ -98,7 +112,6 @@ class TestToInstruction:
             "type": "STEP",
             "text": "Alles vermischen.",
             "annotations": [],
-            "missedUsages": [],
         }
 
     def test_tts_position_spans_settings_in_full_text(self):
@@ -289,7 +302,7 @@ class TestRecipePayload:
             "tools": ["TM7"],
             "yield": {"value": 2, "unitText": "portion"},
             "prepTime": 600,
-            "cookTime": 0,
+            "cookTime": 3600,
             "totalTime": 4200,
             "ingredients": [{"type": "INGREDIENT", "text": "500 g Mehl"}],
             "instructions": [
@@ -310,7 +323,6 @@ class TestRecipePayload:
                             },
                         },
                     ],
-                    "missedUsages": [],
                 }
             ],
             "hints": "Gut abkuehlen lassen.",

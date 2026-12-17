@@ -87,3 +87,22 @@ same checks. It does not call any recipe tools.
 CI verifies the Compose syntax and the actual authenticated HTTP endpoint
 in a bridge test; only the real Synology can verify its physical macvlan
 connectivity.
+
+## If Cookidoo accepts POST but rejects PATCH with HTTP 400
+
+The updated model computes `cookTime = totalTime - prepTime` and omits the
+read-side `missedUsages` field. If uploads still fail, open the running
+container's Console in Portainer (use `/bin/sh`) and run:
+
+```sh
+/app/.venv/bin/python -m cookidoo_mcp.diagnose_upload --confirm
+```
+
+This opt-in live test creates one uniquely named disposable recipe. It tries
+the full payload, a minimal payload, a plain-text instruction payload, and
+finally a name-only PATCH, stopping at the first successful response or any
+non-400 error. It attempts cleanup even if a PATCH raises an exception. Only
+the new test recipe is targeted, no device is started, and no credentials
+or raw response body are printed. If cleanup fails, remove the named test
+recipe manually in Cookidoo. This diagnostic is not exposed as an MCP tool
+and is not executed against a live account by CI.

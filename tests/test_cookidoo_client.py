@@ -218,6 +218,41 @@ async def test_create_reports_patch_validation_and_cleans_up_without_retry(
     assert client._api.removed == ["private-recipe-id"]
 
 
+async def test_diagnostic_probe_stops_at_first_success_and_cleans_up(client, no_sleep):
+    from cookidoo_mcp.diagnose_upload import probe
+
+    url = f"{CREATED_RECIPES_URL}/r-probe"
+    with aioresponses() as m:
+        m.post(CREATED_RECIPES_URL, payload={"recipeId": "r-probe"}, **COMPAT)
+        m.patch(url, status=400, payload={"message": "private text"}, **COMPAT)
+        m.patch(url, status=204, **COMPAT)
+        report = await probe(client, "TM7")
+        requests = _request_kwargs(m, "PATCH", url)
+        assert len(requests) == 2
+        assert requests[0]["json"]["cookTime"] == 300
+        assert "missedUsages" not in requests[0]["json"]["instructions"][0]
+        assert "cookTime" not in requests[1]["json"]
+    assert report["PATCH_full"] == 400
+    assert report["PATCH_minimal"] == 204
+    assert report["cleanup"] == "completed"
+    assert "private text" not in str(report)
+    assert client._api.removed == ["r-probe"]
+
+
+async def test_diagnostic_probe_stops_on_non_validation_error(client, no_sleep):
+    from cookidoo_mcp.diagnose_upload import probe
+
+    url = f"{CREATED_RECIPES_URL}/r-probe"
+    with aioresponses() as m:
+        m.post(CREATED_RECIPES_URL, payload={"recipeId": "r-probe"}, **COMPAT)
+        m.patch(url, status=429, **COMPAT)
+        report = await probe(client, "TM7")
+        assert len(_request_kwargs(m, "PATCH", url)) == 1
+    assert report["PATCH_full"] == 429
+    assert report["cleanup"] == "completed"
+    assert client._api.removed == ["r-probe"]
+
+
 async def test_list_custom_recipes_normalizes_entries(client):
     body = {
         "items": [
@@ -508,11 +543,13 @@ async def test_update_recipe_omits_image_visibility_and_metadata(client):
         m.patch(url, status=204, **COMPAT)
         result = await client.update_custom_recipe("r-1", {
             "name": "New", "ingredients": [], "instructions": [],
+            "prepTime": 300, "cookTime": 300, "totalTime": 600,
             "image": None, "isImageOwnedByUser": False,
             "workStatus": "PRIVATE", "recipeMetadata": {},
         })
         assert _request_kwargs(m, "PATCH", url)[0]["json"] == {
             "name": "New", "ingredients": [], "instructions": [],
+            "prepTime": 300, "cookTime": 300, "totalTime": 600,
         }
     assert result["recipe_id"] == "r-1"
 
