@@ -119,7 +119,7 @@ class RecipeStep(BaseModel):
         ingredients: list[Ingredient],
         used_ingredients: set[int] | None = None,
         *,
-        include_volume: bool = True,
+        include_volume: bool | set[str] = True,
     ) -> dict:
         annotations = []
         settings = self.settings_text()
@@ -161,7 +161,7 @@ class RecipeStep(BaseModel):
 
     def _ingredient_annotations(
         self, ingredients: list[Ingredient], used: set[int] | None = None,
-        *, include_volume: bool = True,
+        *, include_volume: bool | set[str] = True,
     ) -> list[dict]:
         # Each list entry links at most once per recipe (the shared `used`
         # set), so "Zucker (fuer den Teig)" and "Zucker (fuer die Fuellung)"
@@ -189,17 +189,18 @@ class RecipeStep(BaseModel):
                 spans[index] = span
                 claimed.append(span)
         used.update(spans)
-        return [
-            {
+        annotations = []
+        for index, (start, end) in sorted(spans.items(), key=lambda entry: entry[1]):
+            ingredient = ingredients[index]
+            text = ingredient.to_text()
+            preserve_volume = isinstance(include_volume, set) and text in include_volume
+            description = ingredient.to_description() if include_volume is True or preserve_volume else text
+            annotations.append({
                 "type": "INGREDIENT",
                 "position": {"offset": start, "length": end - start},
-                "data": {"description": (
-                    ingredients[index].to_description() if include_volume
-                    else ingredients[index].to_text()
-                )},
-            }
-            for index, (start, end) in sorted(spans.items(), key=lambda kv: kv[1])
-        ]
+                "data": {"description": description},
+            })
+        return annotations
 
     def _find_exact(
         self, candidates: list[str], claimed: list[tuple[int, int]]
@@ -228,7 +229,10 @@ class RecipeStep(BaseModel):
 
 
 def render_instructions(
-    steps: list[RecipeStep], ingredients: list[Ingredient], *, include_volume: bool = True
+    steps: list[RecipeStep],
+    ingredients: list[Ingredient],
+    *,
+    include_volume: bool | set[str] = True,
 ) -> list[dict]:
     used_ingredients: set[int] = set()
     return [

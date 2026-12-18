@@ -225,6 +225,26 @@ async def update_recipe_hints(recipe_id: str, hints: list[str]) -> dict:
     return await client.update_custom_recipe(recipe_id, {"hints": "\n".join(hints)})
 
 
+def _volume_ingredient_texts(instructions: list[dict]) -> set[str]:
+    """Collect ingredients whose existing step annotations carry a measured amount."""
+    texts = set()
+    for step in instructions:
+        for annotation in step.get("annotations") or []:
+            if annotation.get("type") != "INGREDIENT":
+                continue
+            description = (annotation.get("data") or {}).get("description")
+            if (
+                isinstance(description, dict)
+                and isinstance(description.get("text"), str)
+                and any(
+                    volume.get("type") == "VOLUME"
+                    for volume in description.get("annotations") or []
+                )
+            ):
+                texts.add(description["text"])
+    return texts
+
+
 @mcp.tool()
 @_tool_errors
 async def update_recipe_steps(
@@ -249,9 +269,9 @@ async def update_recipe_steps(
         raise ToolError("Die gespeicherte Zutatenliste kann nicht sicher zugeordnet werden.")
     if [item.get("text") for item in current] != [ingredient.to_text() for ingredient in ingredients]:
         raise ToolError("Die Zutaten stimmen nicht mit dem gespeicherten Rezept überein.")
-    return await client.update_custom_recipe(
-        recipe_id, {"instructions": render_instructions(steps, ingredients)}
-    )
+    volume_texts = _volume_ingredient_texts(content.get("instructions") or [])
+    instructions = render_instructions(steps, ingredients, include_volume=volume_texts)
+    return await client.update_custom_recipe(recipe_id, {"instructions": instructions})
 
 
 @mcp.tool()

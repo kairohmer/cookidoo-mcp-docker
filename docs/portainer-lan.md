@@ -139,6 +139,6 @@ quantities of up to four digits. Uncertain amounts (ranges, fractions,
 other units, and explicitly optional quantities) remain text. This does
 not add heating, motor commands, or promise automatic weighing confirmation.
 The split diagnostic also checks `readback_VOLUME`. The steps-only tool
-uses the same annotation format as creation and verifies that the supplied
-ingredient text matches the saved recipe before sending instructions.
+preserves supported structured weights already present in the recipe and verifies
+that the supplied ingredient text matches the saved recipe before sending instructions.
 The full update tool keeps its previous annotation format.

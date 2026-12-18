@@ -333,10 +333,17 @@ async def test_update_recipe_hints_writes_only_hints():
     assert fake.updated == [("r-1", {"hints": "Erster Tipp\nZweiter Tipp"})]
 
 
-@pytest.mark.parametrize("quantity", ["150", "100"])
-async def test_update_recipe_steps_uses_current_ingredients_without_writing_them(quantity):
+@pytest.mark.parametrize("quantity, has_volume", [("150", True), ("150", False), ("100", False)])
+async def test_update_recipe_steps_uses_current_ingredients_without_writing_them(quantity, has_volume):
     fake = install_fake()
     fake.recipe_content["ingredients"] = [{"type": "INGREDIENT", "text": "150 g Mehl"}]
+    volume_annotations = [{"type": "VOLUME", "data": {"amount": 150}}] if has_volume else []
+    fake.recipe_content["instructions"] = [{
+        "annotations": [{
+            "type": "INGREDIENT",
+            "data": {"description": {"text": "150 g Mehl", "annotations": volume_annotations}},
+        }],
+    }]
     async with Client(mcp) as client:
         args = {
             "recipe_id": "r-1",
@@ -358,7 +365,12 @@ async def test_update_recipe_steps_uses_current_ingredients_without_writing_them
     assert step["text"] == "Das Mehl vermengen. 25 Sek./Stufe 4"
     tts, ingredient = step["annotations"]
     assert tts["data"] == {"time": 25, "speed": "4"}
-    assert ingredient["data"]["description"]["text"] == "150 g Mehl"
+    description = ingredient["data"]["description"]
+    if has_volume:
+        assert description["text"] == "150 g Mehl"
+        assert description["annotations"][0]["data"]["amount"] == 150
+    else:
+        assert description == "150 g Mehl"
 
 
 async def test_auth_error_invalidates_client_and_retries():
