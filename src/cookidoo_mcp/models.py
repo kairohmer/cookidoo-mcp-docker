@@ -227,6 +227,16 @@ class RecipeStep(BaseModel):
         return None
 
 
+def render_instructions(
+    steps: list[RecipeStep], ingredients: list[Ingredient], *, include_volume: bool = True
+) -> list[dict]:
+    used_ingredients: set[int] = set()
+    return [
+        step.to_instruction(ingredients, used_ingredients, include_volume=include_volume)
+        for step in steps
+    ]
+
+
 class Recipe(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     ingredients: list[Ingredient] = Field(min_length=1)
@@ -241,13 +251,6 @@ class Recipe(BaseModel):
         if self.prep_time_minutes > self.total_time_minutes:
             raise ValueError("Preparation time cannot exceed total time")
         return self
-
-    def _instructions(self, *, include_volume: bool = True) -> list[dict]:
-        used_ingredients: set[int] = set()
-        return [
-            step.to_instruction(self.ingredients, used_ingredients, include_volume=include_volume)
-            for step in self.steps
-        ]
 
     def to_payload(self, thermomix_model: str = "TM7", *, include_volume: bool = True) -> dict:
         return {
@@ -264,7 +267,9 @@ class Recipe(BaseModel):
                 {"type": "INGREDIENT", "text": ingredient.to_text()}
                 for ingredient in self.ingredients
             ],
-            "instructions": self._instructions(include_volume=include_volume),
+            "instructions": render_instructions(
+                self.steps, self.ingredients, include_volume=include_volume
+            ),
             "hints": "\n".join(self.hints),
             "workStatus": "PRIVATE",
             "recipeMetadata": {"requiresAnnotationsCheck": False},

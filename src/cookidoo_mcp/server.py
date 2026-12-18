@@ -5,18 +5,19 @@ import logging
 import socket
 from contextlib import asynccontextmanager
 from functools import wraps
-from typing import Any
+from typing import Annotated, Any
 
 import aiohttp
 from cookidoo_api import CookidooAuthException, CookidooException
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from pydantic import Field
 
 from cookidoo_mcp.auth import GitHubUserAllowlist, build_auth
 from cookidoo_mcp.config import load_settings
 from cookidoo_mcp.cookidoo_client import CookidooClient, CookidooHTTPError
 from cookidoo_mcp.guidance import RECIPE_GUIDE, SERVER_INSTRUCTIONS
-from cookidoo_mcp.models import Ingredient, Recipe, RecipeStep
+from cookidoo_mcp.models import Ingredient, Recipe, RecipeStep, render_instructions
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +209,48 @@ async def update_recipe(
     return await client.update_custom_recipe(
         # Keep the existing update path unchanged until multi-field editing is verified.
         recipe_id, recipe.to_payload(load_settings().thermomix_model, include_volume=False)
+    )
+
+
+@mcp.tool()
+@_tool_errors
+async def update_recipe_hints(recipe_id: str, hints: list[str]) -> dict:
+    """Ersetzt ausschließlich die Tipps eines eigenen Rezepts.
+
+    Lies das Rezept zuerst mit get_custom_recipe. Hole die Freigabe für
+    die Änderung ein und übergebe alle gewünschten Tipps in ihrer Reihenfolge.
+    Lies das Rezept danach erneut und prüfe das Ergebnis.
+    """
+    client = await get_client()
+    return await client.update_custom_recipe(recipe_id, {"hints": "\n".join(hints)})
+
+
+@mcp.tool()
+@_tool_errors
+async def update_recipe_steps(
+    recipe_id: str,
+    ingredients: list[Ingredient],
+    steps: Annotated[list[RecipeStep], Field(min_length=1)],
+) -> dict:
+    """Ersetzt ausschließlich die Zubereitungsschritte eines eigenen Rezepts.
+
+    Lies das Rezept zuerst, zeige die Änderungen und hole die Freigabe ein.
+    Übergebe alle Schritte sowie die vorhandenen Zutaten als Kontext für die
+    Verknüpfungen. Die Zutaten müssen im Text und in der Reihenfolge exakt
+    zum gespeicherten Rezept passen. Lies das Ergebnis nach dem Speichern erneut.
+    """
+    client = await get_client()
+    recipe = await client.get_custom_recipe(recipe_id)
+    content = recipe.get("recipeContent")
+    current = content.get("ingredients") if isinstance(content, dict) else None
+    if not isinstance(current, list) or any(
+        not isinstance(item, dict) or item.get("type") != "INGREDIENT" for item in current
+    ):
+        raise ToolError("Die gespeicherte Zutatenliste kann nicht sicher zugeordnet werden.")
+    if [item.get("text") for item in current] != [ingredient.to_text() for ingredient in ingredients]:
+        raise ToolError("Die Zutaten stimmen nicht mit dem gespeicherten Rezept überein.")
+    return await client.update_custom_recipe(
+        recipe_id, {"instructions": render_instructions(steps, ingredients)}
     )
 
 

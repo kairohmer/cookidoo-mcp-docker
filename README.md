@@ -11,8 +11,13 @@ It does not remotely operate the appliance.
 - `update_recipe`: edit an existing custom recipe in place. First read the
   recipe, transfer all desired fields, review the complete update, then submit.
   The update replaces ingredients/steps together and recalculates annotations.
-  It deliberately omits photo, visibility, metadata and cook time from PATCH.
+  It leaves photo, visibility and metadata out of the PATCH.
   Live persistence of the new edit operation still needs verification.
+- `update_recipe_hints`: replace only the hints. Pass the complete desired list.
+- `update_recipe_steps`: replace only the steps. Pass the complete desired step
+  list and the existing ingredients for annotation matching. Ingredient text
+  and order must match the saved recipe. Review changes and read the recipe
+  back after saving with either tool.
 - `list_custom_recipes`, `get_custom_recipe`: read your recipes.
 - `get_recipe_details`: read an official recipe.
 - `set_recipe_image`: JPEG or PNG base64 only, at least 80×80, at most 10 MB.

@@ -102,9 +102,12 @@ temperature = 120, speed = 1, reverse = true.
 3. Erst nach der ausdruecklichen Freigabe des Benutzers `upload_recipe`
    aufrufen. Niemals ohne Freigabe hochladen.
 4. Zum Bearbeiten zuerst `get_custom_recipe` abrufen, Angaben übernehmen,
-   Änderungen anzeigen und freigeben lassen. Dann `update_recipe` mit
-   vollständigen Zutaten, Schritten, Portionen und Zeiten verwenden.
-   Bei Gebäck sind zum Beispiel 3 Portionen à 10 Plätzchen möglich.
+   Änderungen anzeigen und freigeben lassen. Für Änderungen nur an Tipps
+   `update_recipe_hints` verwenden, für Änderungen nur an Schritten
+   `update_recipe_steps`. Beim Bearbeiten der Schritte die vorhandenen
+   Zutaten zur Verknüpfung und alle gewünschten Schritte übergeben.
+   Für vollständige Änderungen `update_recipe` verwenden. Lies das Rezept
+   nach dem Speichern erneut und vergleiche es mit der freigegebenen Fassung.
 """
 
 SERVER_INSTRUCTIONS = """\
@@ -127,6 +130,7 @@ Die wichtigsten Regeln:
   den Upload nicht ab (image_warning im Ergebnis).
 - Das fertige Rezept dem Benutzer zeigen und erst nach dessen
   ausdruecklicher Freigabe upload_recipe aufrufen.
-- Bestehende Rezepte zuerst lesen, Änderung anzeigen und nach Freigabe
-  update_recipe aufrufen. Vollständige Zutaten und Schritte übergeben.
+- Bestehende Rezepte zuerst lesen und Änderungen freigeben lassen.
+  Für einzelne Änderungen update_recipe_hints oder update_recipe_steps
+  verwenden, für vollständige Änderungen update_recipe. Danach erneut lesen.
 """

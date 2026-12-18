@@ -78,8 +78,8 @@ extra IP and can be used without creating a dedicated LAN network.
 ## First test
 
 From a trusted client that supports HTTP bearer headers, initialize the MCP
-connection, discover the six recipe tools, and inspect the container logs in
-Portainer. We do not authenticate to Cookidoo until a recipe tool is called.
+connection, verify that the eight recipe tools include `update_recipe_hints`
+and `update_recipe_steps`, and inspect the container logs in Portainer. We do not authenticate to Cookidoo until a recipe tool is called.
 The CI script `scripts/smoke_mcp_http.py` supports a custom
 `MCP_SMOKE_URL` and `MCP_SMOKE_TOKEN` in the local environment for the
 same checks. It does not call any recipe tools.
@@ -119,9 +119,10 @@ If the production upload needs verification, run the disposable test instead:
 
 This checks whether ingredient text, a manual step, hints and the structured
 TTS annotation survive the sequence, then removes only its own test recipe.
-Existing recipe updates retain their previous single-request behavior until
-the multi-request write contract has been verified, to avoid partial changes
-to existing recipes.
+For an existing recipe, use `update_recipe_hints` to send only `hints` or
+`update_recipe_steps` to send only `instructions`. Read the recipe after
+the write and compare it with the original. The full `update_recipe` path
+still sends one combined request.
 
 ## Structured ingredient amounts and TM7 weighing
 
@@ -137,6 +138,7 @@ New uploads now preserve a structured amount for positive whole-gram
 quantities of up to four digits. Uncertain amounts (ranges, fractions,
 other units, and explicitly optional quantities) remain text. This does
 not add heating, motor commands, or promise automatic weighing confirmation.
-The split diagnostic also checks `readback_VOLUME`. Existing recipe updates
-keep their previous write format until the update workflow is separately
-verified.
+The split diagnostic also checks `readback_VOLUME`. The steps-only tool
+uses the same annotation format as creation and verifies that the supplied
+ingredient text matches the saved recipe before sending instructions.
+The full update tool keeps its previous annotation format.

@@ -10,6 +10,8 @@ TOKEN = os.getenv("MCP_SMOKE_TOKEN")
 EXPECTED_TOOLS = {
     "upload_recipe",
     "update_recipe",
+    "update_recipe_hints",
+    "update_recipe_steps",
     "list_custom_recipes",
     "get_custom_recipe",
     "get_recipe_details",

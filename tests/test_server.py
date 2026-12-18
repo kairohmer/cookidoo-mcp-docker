@@ -49,6 +49,7 @@ class FakeCookidooClient:
         self.image_calls: list[tuple] = []
         self.image_fail: Exception | None = None
         self.full_view_calls: list[str] = []
+        self.recipe_content = {"name": "Tomatensuppe"}
 
     async def ensure_login(self) -> None:
         pass
@@ -87,7 +88,7 @@ class FakeCookidooClient:
 
     async def get_custom_recipe(self, recipe_id: str) -> dict:
         self.full_view_calls.append(recipe_id)
-        return {"recipeId": recipe_id, "recipeContent": {"name": "Tomatensuppe"}}
+        return {"recipeId": recipe_id, "recipeContent": self.recipe_content}
 
     async def set_recipe_image(
         self,
@@ -297,6 +298,7 @@ async def test_exact_tool_allowlist():
     assert names == {
         "upload_recipe", "update_recipe", "list_custom_recipes",
         "get_custom_recipe", "get_recipe_details", "set_recipe_image",
+        "update_recipe_hints", "update_recipe_steps",
     }
 
 
@@ -320,6 +322,43 @@ async def test_update_recipe_preserves_id_and_builds_annotations():
     assert payload["yield"]["value"] == 3
     assert payload["instructions"][0]["annotations"][0]["data"]["time"] == 25
     assert payload["instructions"][0]["annotations"][1]["data"]["description"] == "150 g Mehl"
+
+
+async def test_update_recipe_hints_writes_only_hints():
+    fake = install_fake()
+    async with Client(mcp) as client:
+        await client.call_tool(
+            "update_recipe_hints", {"recipe_id": "r-1", "hints": ["Erster Tipp", "Zweiter Tipp"]}
+        )
+    assert fake.updated == [("r-1", {"hints": "Erster Tipp\nZweiter Tipp"})]
+
+
+@pytest.mark.parametrize("quantity", ["150", "100"])
+async def test_update_recipe_steps_uses_current_ingredients_without_writing_them(quantity):
+    fake = install_fake()
+    fake.recipe_content["ingredients"] = [{"type": "INGREDIENT", "text": "150 g Mehl"}]
+    async with Client(mcp) as client:
+        args = {
+            "recipe_id": "r-1",
+            "ingredients": [{"name": "Mehl", "quantity": quantity, "unit": "g"}],
+            "steps": [{"text": "Das Mehl vermengen.", "time_seconds": 25, "speed": 4}],
+        }
+        if quantity == "100":
+            with pytest.raises(ToolError, match="stimmen nicht"):
+                await client.call_tool("update_recipe_steps", args)
+            assert not fake.updated
+            return
+        await client.call_tool("update_recipe_steps", args)
+
+    assert fake.full_view_calls == ["r-1"]
+    [(recipe_id, payload)] = fake.updated
+    assert recipe_id == "r-1"
+    assert set(payload) == {"instructions"}
+    [step] = payload["instructions"]
+    assert step["text"] == "Das Mehl vermengen. 25 Sek./Stufe 4"
+    tts, ingredient = step["annotations"]
+    assert tts["data"] == {"time": 25, "speed": "4"}
+    assert ingredient["data"]["description"]["text"] == "150 g Mehl"
 
 
 async def test_auth_error_invalidates_client_and_retries():
