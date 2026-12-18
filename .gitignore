@@ -7,3 +7,8 @@ __pycache__/
 
 # A machine-global gitignore may exclude CLAUDE.md; this repo tracks it deliberately
 !CLAUDE.md
+
+.env.*
+!.env.example
+state/
+ssl/

@@ -6,6 +6,7 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
 from cookidoo_mcp import server
+from cookidoo_mcp.cookidoo_client import CookidooHTTPError
 from cookidoo_mcp.guidance import RECIPE_GUIDE
 from cookidoo_mcp.server import mcp, set_client
 
@@ -42,11 +43,13 @@ class FakeCookidooClient:
     def __init__(self) -> None:
         self.api = FakeApi()
         self.created: list[tuple[str, dict]] = []
+        self.updated: list[tuple[str, dict]] = []
         self.closed = False
         self.invalidated = False
         self.image_calls: list[tuple] = []
         self.image_fail: Exception | None = None
         self.full_view_calls: list[str] = []
+        self.recipe_content = {"name": "Tomatensuppe"}
 
     async def ensure_login(self) -> None:
         pass
@@ -64,7 +67,16 @@ class FakeCookidooClient:
             "url": "https://cookidoo.de/created-recipes/de-DE/r-1",
         }
 
+    async def update_custom_recipe(self, recipe_id: str, payload: dict) -> dict:
+        self.updated.append((recipe_id, payload))
+        return {"recipe_id": recipe_id, "url": f"https://cookidoo.de/{recipe_id}"}
+
     async def list_custom_recipes(self) -> list[dict]:
+        if self.api.fail_auth_once:
+            self.api.fail_auth_once = False
+            raise CookidooAuthException("session expired")
+        if self.api.fail:
+            raise CookidooException("sensitive backend details")
         return [
             {
                 "id": "r-1",
@@ -76,7 +88,7 @@ class FakeCookidooClient:
 
     async def get_custom_recipe(self, recipe_id: str) -> dict:
         self.full_view_calls.append(recipe_id)
-        return {"recipeId": recipe_id, "recipeContent": {"name": "Tomatensuppe"}}
+        return {"recipeId": recipe_id, "recipeContent": self.recipe_content}
 
     async def set_recipe_image(
         self,
@@ -147,48 +159,12 @@ async def test_list_custom_recipes():
     assert result.data[0]["name"] == "Tomatensuppe"
 
 
-async def test_delete_custom_recipe():
-    fake = install_fake()
-    async with Client(mcp) as client:
-        result = await client.call_tool("delete_custom_recipe", {"recipe_id": "r-1"})
-    assert fake.api.calls == [("remove_custom_recipe", "r-1")]
-    assert "r-1" in result.data
-
-
-async def test_delete_custom_recipe_error_becomes_tool_error():
-    fake = install_fake()
-    fake.api.fail = True
-    async with Client(mcp) as client:
-        with pytest.raises(ToolError, match="Cookidoo"):
-            await client.call_tool("delete_custom_recipe", {"recipe_id": "r-1"})
-
-
-async def test_auth_error_invalidates_client_and_retries():
-    fake = install_fake()
-    fake.api.fail_auth_once = True
-    async with Client(mcp) as client:
-        result = await client.call_tool("delete_custom_recipe", {"recipe_id": "r-1"})
-    assert fake.invalidated is True
-    assert fake.api.calls == [("remove_custom_recipe", "r-1")]
-    assert "r-1" in result.data
-
-
 async def test_lifespan_closes_client_on_shutdown():
     fake = install_fake()
     async with Client(mcp) as client:
         await client.call_tool("list_custom_recipes", {})
     assert fake.closed is True
     assert server._client is None
-
-
-async def test_add_items_to_shopping_list():
-    fake = install_fake()
-    async with Client(mcp) as client:
-        result = await client.call_tool(
-            "add_items_to_shopping_list", {"items": ["Milch", "Brot"]}
-        )
-    assert fake.api.calls == [("add_additional_items", ["Milch", "Brot"])]
-    assert [item["name"] for item in result.data] == ["Milch", "Brot"]
 
 
 async def test_set_recipe_image_tool_listed():
@@ -220,9 +196,9 @@ async def test_set_recipe_image_delegates_to_client():
     async with Client(mcp) as client:
         result = await client.call_tool(
             "set_recipe_image",
-            {"recipe_id": "r-1", "image_url": "https://example.com/a.jpg"},
+            {"recipe_id": "r-1", "image_base64": "aGk="},
         )
-    assert fake.image_calls == [("r-1", "https://example.com/a.jpg", None)]
+    assert fake.image_calls == [("r-1", None, "aGk=")]
     assert result.data["image"] == "prod/img/customer-recipe/abc.jpg"
     assert "t_web_rdp_recipe_584x480" in result.data["image_display_url"]
 
@@ -286,13 +262,14 @@ async def test_upload_recipe_image_error_becomes_warning():
                 "name": "Tomatensuppe",
                 "ingredients": [{"name": "Tomaten", "quantity": "500", "unit": "g"}],
                 "steps": [{"text": "Die Tomaten zerkleinern."}],
-                "image_url": "https://example.com/a.jpg",
+                "image_base64": "aGk=",
             },
         )
     # The recipe upload itself must survive a failing image step.
     assert len(fake.created) == 1
     assert result.data["recipe_id"] == "r-1"
-    assert "Bild kaputt" in result.data["image_warning"]
+    assert "ValueError" in result.data["image_warning"]
+    assert "Bild kaputt" not in result.data["image_warning"]
     assert "image" not in result.data or result.data.get("image") is None
 
 
@@ -312,6 +289,140 @@ async def test_resource_returns_recipe_guide():
     async with Client(mcp) as client:
         contents = await client.read_resource("cookidoo://rezept-anleitung")
     assert contents[0].text == RECIPE_GUIDE
+
+
+async def test_exact_tool_allowlist():
+    install_fake()
+    async with Client(mcp) as client:
+        names = {tool.name for tool in await client.list_tools()}
+    assert names == {
+        "upload_recipe", "update_recipe", "list_custom_recipes",
+        "get_custom_recipe", "get_recipe_details", "set_recipe_image",
+        "update_recipe_hints", "update_recipe_steps",
+    }
+
+
+async def test_update_recipe_preserves_id_and_builds_annotations():
+    fake = install_fake()
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "update_recipe",
+            {
+                "recipe_id": "r-1", "name": "Zitronen-Heidesand",
+                "ingredients": [{"name": "Mehl", "quantity": "150", "unit": "g"}],
+                "steps": [{"text": "Mehl zugeben.", "time_seconds": 25, "speed": 4}],
+                "servings": 3, "prep_time_minutes": 20, "total_time_minutes": 155,
+                "hints": ["10 Plätzchen pro Portion"],
+            },
+        )
+    assert result.data["recipe_id"] == "r-1"
+    assert not fake.created
+    recipe_id, payload = fake.updated[0]
+    assert recipe_id == "r-1"
+    assert payload["yield"]["value"] == 3
+    assert payload["instructions"][0]["annotations"][0]["data"]["time"] == 25
+    assert payload["instructions"][0]["annotations"][1]["data"]["description"] == "150 g Mehl"
+
+
+async def test_update_recipe_hints_writes_only_hints():
+    fake = install_fake()
+    async with Client(mcp) as client:
+        await client.call_tool(
+            "update_recipe_hints", {"recipe_id": "r-1", "hints": ["Erster Tipp", "Zweiter Tipp"]}
+        )
+    assert fake.updated == [("r-1", {"hints": "Erster Tipp\nZweiter Tipp"})]
+
+
+@pytest.mark.parametrize("quantity, has_volume", [("150", True), ("150", False), ("100", False)])
+async def test_update_recipe_steps_uses_current_ingredients_without_writing_them(quantity, has_volume):
+    fake = install_fake()
+    fake.recipe_content["ingredients"] = [{"type": "INGREDIENT", "text": "150 g Mehl"}]
+    volume_annotations = [{"type": "VOLUME", "data": {"amount": 150}}] if has_volume else []
+    fake.recipe_content["instructions"] = [{
+        "annotations": [{
+            "type": "INGREDIENT",
+            "data": {"description": {"text": "150 g Mehl", "annotations": volume_annotations}},
+        }],
+    }]
+    async with Client(mcp) as client:
+        args = {
+            "recipe_id": "r-1",
+            "ingredients": [{"name": "Mehl", "quantity": quantity, "unit": "g"}],
+            "steps": [{"text": "Das Mehl vermengen.", "time_seconds": 25, "speed": 4}],
+        }
+        if quantity == "100":
+            with pytest.raises(ToolError, match="stimmen nicht"):
+                await client.call_tool("update_recipe_steps", args)
+            assert not fake.updated
+            return
+        await client.call_tool("update_recipe_steps", args)
+
+    assert fake.full_view_calls == ["r-1"]
+    [(recipe_id, payload)] = fake.updated
+    assert recipe_id == "r-1"
+    assert set(payload) == {"instructions"}
+    [step] = payload["instructions"]
+    assert step["text"] == "Das Mehl vermengen. 25 Sek./Stufe 4"
+    tts, ingredient = step["annotations"]
+    assert tts["data"] == {"time": 25, "speed": "4"}
+    description = ingredient["data"]["description"]
+    if has_volume:
+        assert description["text"] == "150 g Mehl"
+        assert description["annotations"][0]["data"]["amount"] == 150
+    else:
+        assert description == "150 g Mehl"
+
+
+async def test_auth_error_invalidates_client_and_retries():
+    fake = install_fake()
+    fake.api.fail_auth_once = True
+    async with Client(mcp) as client:
+        result = await client.call_tool("list_custom_recipes", {})
+    assert fake.invalidated is True
+    assert result.data[0]["id"] == "r-1"
+
+
+async def test_error_does_not_expose_backend_details():
+    fake = install_fake()
+    fake.api.fail = True
+    async with Client(mcp) as client:
+        with pytest.raises(ToolError, match="Cookidoo") as exc:
+            await client.call_tool("list_custom_recipes", {})
+    assert "sensitive backend details" not in str(exc.value)
+
+
+async def test_upload_error_returns_safe_http_diagnostics(monkeypatch, caplog):
+    fake = install_fake()
+
+    async def fail_upload(*args):
+        raise CookidooHTTPError(
+            "Writing new recipe (PATCH)", 400,
+            '{"message":"invalid annotations; private-recipe-content secret-token"}',
+        )
+
+    monkeypatch.setattr(fake, "create_custom_recipe", fail_upload)
+    async with Client(mcp) as client:
+        with pytest.raises(ToolError, match="400") as exc:
+            await client.call_tool("upload_recipe", {
+                "name": "Test", "ingredients": [{"name": "Mehl"}],
+                "steps": [{"text": "Mehl zugeben."}],
+            })
+    assert "PATCH" in str(exc.value) and "annotations" in str(exc.value)
+    assert "PATCH" in caplog.text and "400" in caplog.text
+    for secret in ("private-recipe-content", "secret-token"):
+        assert secret not in str(exc.value) and secret not in caplog.text
+
+
+async def test_url_image_rejected_before_create():
+    fake = install_fake()
+    async with Client(mcp) as client:
+        with pytest.raises(ToolError, match="Bildquellen"):
+            await client.call_tool("upload_recipe", {
+                "name": "Test", "ingredients": [{"name": "Mehl"}],
+                "steps": [{"text": "Mehl zugeben."}],
+                "image_url": "https://example.com/image.jpg",
+            })
+    assert not fake.created
 
 
 class TestBindSocket:

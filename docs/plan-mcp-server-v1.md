@@ -89,3 +89,20 @@ Backlog (nach v1): import_recipe_from_url mit recipe-scrapers (200+ Rezeptseiten
 - https://github.com/miaucl/cookidoo-api (Releases, PR #179, PR #222, const.py, docs/raw-api-requests/)
 - https://gofastmcp.com (running-server, prompts, resources, tests) und PyPI fastmcp 3.4.4
 - https://github.com/Xdev22/cookidoo-mcp (models.py: TTS/INGREDIENT-Annotationen, server.py: Wording-Regeln, constants.py: Vorwerk-Richtwerte)
+
+## Local fork hardening
+
+- Recipe-only MCP surface; destructive and unrelated tools removed.
+- Full content update in place via the existing custom-recipe PATCH contract,
+  omitting image/status fields; live verification pending.
+- Disable URL-based image fetching at the client and MCP level.
+- Localhost-only Compose publication, explicit non-loopback auth guard,
+  and non-root container with dropped capabilities.
+- No application image publication in this fork. ARM64 and AMD64 CI builds and starts the
+  container locally and verifies MCP tool discovery without credentials. CI also runs
+  locked offline tests, lint and runtime dependency audits. Deploy using Dockerfile
+  and Compose on the target architecture.
+
+- 2026-12-17: Initial CI audit identified 59 advisories in 11 runtime packages.
+  Targeted lockfile upgrades retain FastMCP 3.x and MCP SDK 1.x; local
+  lint, 112 offline tests and pip-audit passed after the upgrade.

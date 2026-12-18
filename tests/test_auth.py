@@ -1,6 +1,7 @@
 """Tests for the GitHub OAuth wiring and the user allowlist middleware."""
 
 import dataclasses
+import hashlib
 
 import pytest
 from mcp.shared.exceptions import McpError
@@ -105,3 +106,10 @@ async def test_missing_token_rejected(monkeypatch):
 
     with pytest.raises(McpError):
         await middleware.on_request(None, call_next)
+
+async def test_lan_token_verifies_only_correct_token():
+    token = "local-test-token"
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    provider = build_auth(make_settings(lan_token_sha256=digest))
+    assert (await provider.verify_token(token)).client_id == "lan-client"
+    assert await provider.verify_token("incorrect") is None

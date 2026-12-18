@@ -83,10 +83,8 @@ temperature = 120, speed = 1, reverse = true.
 
 ## 5. Rezeptfoto (optional)
 
-- `upload_recipe` akzeptiert optional `image_url` oder `image_base64`
-  (genau eine Quelle). Fuer bestehende Rezepte gibt es das Tool
-  `set_recipe_image(recipe_id, ...)`.
-- `image_url`: nur https; der Server laedt das Bild selbst herunter.
+- Für Fotos nur `image_base64` verwenden. Externe URLs sind deaktiviert.
+  Bei vorhandenen Rezepten `set_recipe_image(recipe_id, ...)` nutzen.
 - `image_base64`: JPEG oder PNG, mit oder ohne data-URI-Praefix, maximal
   10 MB. Das Bild vor der Einbettung auf ca. 800px verkleinern
   (JPEG, Qualitaet ca. 70).
@@ -103,6 +101,13 @@ temperature = 120, speed = 1, reverse = true.
    um Freigabe bitten.
 3. Erst nach der ausdruecklichen Freigabe des Benutzers `upload_recipe`
    aufrufen. Niemals ohne Freigabe hochladen.
+4. Zum Bearbeiten zuerst `get_custom_recipe` abrufen, Angaben übernehmen,
+   Änderungen anzeigen und freigeben lassen. Für Änderungen nur an Tipps
+   `update_recipe_hints` verwenden, für Änderungen nur an Schritten
+   `update_recipe_steps`. Beim Bearbeiten der Schritte die vorhandenen
+   Zutaten zur Verknüpfung und alle gewünschten Schritte übergeben.
+   Für vollständige Änderungen `update_recipe` verwenden. Lies das Rezept
+   nach dem Speichern erneut und vergleiche es mit der freigegebenen Fassung.
 """
 
 SERVER_INSTRUCTIONS = """\
@@ -118,11 +123,14 @@ Die wichtigsten Regeln:
   ("das Mehl", nicht "200 g Mehl"). Mengen nur in der Zutatenliste.
 - Schritte im Imperativ, mit Verb beginnend, eine Aktion pro Schritt;
   das Gefaess heisst "Mixtopf", nie "Thermomix".
-- Rezeptfoto optional: upload_recipe akzeptiert image_url (nur https) oder
+- Rezeptfoto optional: upload_recipe akzeptiert nur
   image_base64 (JPEG/PNG, max. 10 MB, genau eine Quelle; vorher auf ca.
   800px verkleinern, JPEG Qualitaet ca. 70, mindestens 80x80 Pixel).
   Fuer bestehende Rezepte set_recipe_image nutzen. Ein Bildfehler bricht
   den Upload nicht ab (image_warning im Ergebnis).
 - Das fertige Rezept dem Benutzer zeigen und erst nach dessen
   ausdruecklicher Freigabe upload_recipe aufrufen.
+- Bestehende Rezepte zuerst lesen und Änderungen freigeben lassen.
+  Für einzelne Änderungen update_recipe_hints oder update_recipe_steps
+  verwenden, für vollständige Änderungen update_recipe. Danach erneut lesen.
 """

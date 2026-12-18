@@ -4,20 +4,20 @@ import dataclasses
 import logging
 import socket
 from contextlib import asynccontextmanager
-from datetime import date
 from functools import wraps
-from typing import Any
+from typing import Annotated, Any
 
 import aiohttp
 from cookidoo_api import CookidooAuthException, CookidooException
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from pydantic import Field
 
 from cookidoo_mcp.auth import GitHubUserAllowlist, build_auth
 from cookidoo_mcp.config import load_settings
-from cookidoo_mcp.cookidoo_client import CookidooClient
+from cookidoo_mcp.cookidoo_client import CookidooClient, CookidooHTTPError
 from cookidoo_mcp.guidance import RECIPE_GUIDE, SERVER_INSTRUCTIONS
-from cookidoo_mcp.models import Ingredient, Recipe, RecipeStep
+from cookidoo_mcp.models import Ingredient, Recipe, RecipeStep, render_instructions
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +45,7 @@ _startup_settings = load_settings()
 _auth = build_auth(_startup_settings)
 
 mcp = FastMCP("cookidoo", instructions=SERVER_INSTRUCTIONS, lifespan=_lifespan, auth=_auth)
-if _auth is not None:
+if _startup_settings.github_client_id:
     mcp.add_middleware(GitHubUserAllowlist(_startup_settings.allowed_github_users))
 
 
@@ -90,9 +90,17 @@ def _tool_errors(func):
                 if _client is not None:
                     await _client.invalidate()
                 return await func(*args, **kwargs)
+        except CookidooHTTPError as exc:
+            # This exception contains only the HTTP status, fixed operation
+            # names and allowlisted diagnostic keywords, never the raw body.
+            logger.warning("Cookidoo call in %s failed: %s", func.__name__, exc)
+            raise ToolError(f"Cookidoo-Fehler in {func.__name__}: {exc}") from None
         except (CookidooException, aiohttp.ClientError, RuntimeError, ValueError) as exc:
-            logger.exception("Cookidoo call in %s failed", func.__name__)
-            raise ToolError(f"Cookidoo-Fehler in {func.__name__}: {exc}") from exc
+            logger.warning("Cookidoo call in %s failed (%s)", func.__name__, type(exc).__name__)
+            # Do not expose remote response bodies or credential-bearing exceptions.
+            if isinstance(exc, ValueError):
+                raise ToolError(f"Ungültige Eingabe in {func.__name__}") from None
+            raise ToolError(f"Cookidoo-Fehler in {func.__name__} ({type(exc).__name__})") from None
 
     return wrapper
 
@@ -102,15 +110,6 @@ def _asdict(value: Any) -> dict:
     if dataclasses.is_dataclass(value):
         return dataclasses.asdict(value)
     return dict(value)
-
-
-def _parse_day(day: str) -> date:
-    try:
-        return date.fromisoformat(day)
-    except ValueError as exc:
-        raise ToolError(
-            f"Ungueltiges Datum {day!r}, erwartet wird das Format YYYY-MM-DD."
-        ) from exc
 
 
 @mcp.tool()
@@ -140,19 +139,14 @@ async def upload_recipe(
     - Zutatenmengen NIEMALS im Schritt-Text wiederholen; Artikel verwenden
       ("das Mehl zugeben", nicht "200 g Mehl zugeben"). Mengen stehen nur in
       der Zutatenliste mit getrennten Feldern quantity, unit und name.
-    - Optional kann ein Rezeptfoto mitgegeben werden: image_url (https-URL,
-      JPEG oder PNG) ODER image_base64 (Bild vorher auf ca. 800 px
-      Kantenlaenge verkleinern, JPEG mit Qualitaet ca. 70; mindestens
-      80x80 Pixel, sonst lehnt Cookidoo es ab). Schlaegt nur das Bild fehl,
-      wird das Rezept trotzdem angelegt und die Antwort enthaelt
-      image_warning.
+    - Optionales Rezeptfoto als image_base64 (JPEG oder PNG, mindestens
+      80x80 Pixel, maximal 10 MB). Externe URLs sind deaktiviert.
+      Ein Bildfehler wird als image_warning gemeldet.
     - Das fertige Rezept zuerst dem Benutzer vollstaendig anzeigen und erst
       nach dessen ausdruecklicher Freigabe hochladen.
     """
-    if image_url is not None and image_base64 is not None:
-        raise ToolError(
-            "Nur eine Bildquelle angeben: entweder image_url oder image_base64."
-        )
+    if image_url is not None:
+        raise ToolError("Externe Bildquellen sind deaktiviert; nutze image_base64.")
     client = await get_client()
     settings = load_settings()
     recipe = Recipe(
@@ -166,7 +160,7 @@ async def upload_recipe(
     )
     payload = recipe.to_payload(settings.thermomix_model)
     result = await client.create_custom_recipe(name, payload)
-    if image_url is not None or image_base64 is not None:
+    if image_base64 is not None:
         # A failing image must not fail the whole upload: the recipe exists
         # already, so the error is reported as a warning instead.
         try:
@@ -179,13 +173,105 @@ async def upload_recipe(
             logger.warning(
                 "Recipe %s created, but setting the image failed",
                 result["recipe_id"],
-                exc_info=True,
             )
             result["image_warning"] = (
                 f"Das Rezept wurde angelegt, aber das Bild konnte nicht "
-                f"gesetzt werden: {exc}"
+                f"gesetzt werden ({type(exc).__name__})."
             )
     return result
+
+
+@mcp.tool()
+@_tool_errors
+async def update_recipe(
+    recipe_id: str,
+    name: str,
+    ingredients: list[Ingredient],
+    steps: list[RecipeStep],
+    servings: int,
+    prep_time_minutes: int,
+    total_time_minutes: int,
+    hints: list[str],
+) -> dict:
+    """Bearbeitet ein vorhandenes eigenes Rezept ohne neue Rezept-ID.
+
+    Zuerst get_custom_recipe aufrufen, vorhandene Angaben übernehmen,
+    Änderungen vollständig anzeigen und die Freigabe des Nutzers abwarten.
+    Zutaten und Schritte gemeinsam vollständig übergeben; Annotationen werden
+    neu berechnet. Bild und Sichtbarkeit werden nicht im PATCH gesendet.
+    """
+    recipe = Recipe(
+        name=name, ingredients=ingredients, steps=steps, servings=servings,
+        prep_time_minutes=prep_time_minutes, total_time_minutes=total_time_minutes,
+        hints=hints,
+    )
+    client = await get_client()
+    return await client.update_custom_recipe(
+        # Keep the existing update path unchanged until multi-field editing is verified.
+        recipe_id, recipe.to_payload(load_settings().thermomix_model, include_volume=False)
+    )
+
+
+@mcp.tool()
+@_tool_errors
+async def update_recipe_hints(recipe_id: str, hints: list[str]) -> dict:
+    """Ersetzt ausschließlich die Tipps eines eigenen Rezepts.
+
+    Lies das Rezept zuerst mit get_custom_recipe. Hole die Freigabe für
+    die Änderung ein und übergebe alle gewünschten Tipps in ihrer Reihenfolge.
+    Lies das Rezept danach erneut und prüfe das Ergebnis.
+    """
+    client = await get_client()
+    return await client.update_custom_recipe(recipe_id, {"hints": "\n".join(hints)})
+
+
+def _volume_ingredient_texts(instructions: list[dict]) -> set[str]:
+    """Collect ingredients whose existing step annotations carry a measured amount."""
+    texts = set()
+    for step in instructions:
+        for annotation in step.get("annotations") or []:
+            if annotation.get("type") != "INGREDIENT":
+                continue
+            description = (annotation.get("data") or {}).get("description")
+            if (
+                isinstance(description, dict)
+                and isinstance(description.get("text"), str)
+                and any(
+                    volume.get("type") == "VOLUME"
+                    for volume in description.get("annotations") or []
+                )
+            ):
+                texts.add(description["text"])
+    return texts
+
+
+@mcp.tool()
+@_tool_errors
+async def update_recipe_steps(
+    recipe_id: str,
+    ingredients: list[Ingredient],
+    steps: Annotated[list[RecipeStep], Field(min_length=1)],
+) -> dict:
+    """Ersetzt ausschließlich die Zubereitungsschritte eines eigenen Rezepts.
+
+    Lies das Rezept zuerst, zeige die Änderungen und hole die Freigabe ein.
+    Übergebe alle Schritte sowie die vorhandenen Zutaten als Kontext für die
+    Verknüpfungen. Die Zutaten müssen im Text und in der Reihenfolge exakt
+    zum gespeicherten Rezept passen. Lies das Ergebnis nach dem Speichern erneut.
+    """
+    client = await get_client()
+    recipe = await client.get_custom_recipe(recipe_id)
+    content = recipe.get("recipeContent")
+    current = content.get("ingredients") if isinstance(content, dict) else None
+    if not isinstance(current, list) or any(
+        not isinstance(item, dict) or item.get("type") != "INGREDIENT" for item in current
+    ):
+        raise ToolError("Die gespeicherte Zutatenliste kann nicht sicher zugeordnet werden.")
+    if [item.get("text") for item in current] != [ingredient.to_text() for ingredient in ingredients]:
+        raise ToolError("Die Zutaten stimmen nicht mit dem gespeicherten Rezept überein.")
+    volume_texts = _volume_ingredient_texts(content.get("instructions") or [])
+    instructions = render_instructions(steps, ingredients, include_volume=volume_texts)
+    return await client.update_custom_recipe(recipe_id, {"instructions": instructions})
 
 
 @mcp.tool()
@@ -195,23 +281,9 @@ async def set_recipe_image(
     image_url: str | None = None,
     image_base64: str | None = None,
 ) -> dict:
-    """Setzt oder ersetzt das Foto eines eigenen Custom-Rezepts.
-
-    Genau eine Bildquelle angeben:
-    - image_url: https-URL eines JPEG- oder PNG-Bilds (maximal 10 MB); der
-      Server laedt das Bild selbst herunter.
-    - image_base64: Bilddaten als Base64, optional mit
-      "data:image/...;base64,"-Praefix (z. B. Foto aus einem PDF). Das Bild
-      vor der Einbettung auf ca. 800 px Kantenlaenge verkleinern und als
-      JPEG mit Qualitaet ca. 70 speichern, damit die Anfrage klein bleibt.
-
-    Das Bild muss mindestens 80x80 Pixel gross sein, sonst lehnt Cookidoo
-    es ab - beim Verkleinern also nicht unter diese Grenze gehen.
-    """
-    if (image_url is None) == (image_base64 is None):
-        raise ToolError(
-            "Genau eine Bildquelle angeben: entweder image_url oder image_base64."
-        )
+    """Ersetzt das Foto eines eigenen Rezepts ausschließlich per image_base64."""
+    if image_url is not None or image_base64 is None:
+        raise ToolError("Bildquelle muss image_base64 sein; URLs sind deaktiviert.")
     client = await get_client()
     return await client.set_recipe_image(
         recipe_id, image_url=image_url, image_base64=image_base64
@@ -236,83 +308,10 @@ async def get_custom_recipe(recipe_id: str) -> dict:
 
 @mcp.tool()
 @_tool_errors
-async def delete_custom_recipe(recipe_id: str) -> str:
-    """Loescht ein eigenes Custom-Rezept endgueltig."""
-    client = await get_client()
-    await client.api.remove_custom_recipe(recipe_id)
-    return f"Das Custom-Rezept {recipe_id} wurde geloescht."
-
-
-@mcp.tool()
-@_tool_errors
 async def get_recipe_details(recipe_id: str) -> dict:
     """Liest die Details eines offiziellen Cookidoo-Rezepts."""
     client = await get_client()
     return _asdict(await client.api.get_recipe_details(recipe_id))
-
-
-@mcp.tool()
-@_tool_errors
-async def get_shopping_list() -> dict:
-    """Liest die Einkaufsliste: Rezepte, Zutaten und zusaetzliche Artikel."""
-    client = await get_client()
-    recipes = await client.api.get_shopping_list_recipes()
-    ingredients = await client.api.get_ingredient_items()
-    additional = await client.api.get_additional_items()
-    return {
-        "recipes": [_asdict(recipe) for recipe in recipes],
-        "ingredients": [_asdict(item) for item in ingredients],
-        "additional_items": [_asdict(item) for item in additional],
-    }
-
-
-@mcp.tool()
-@_tool_errors
-async def add_items_to_shopping_list(items: list[str]) -> list[dict]:
-    """Setzt freie Artikel (z. B. "Milch") auf die Einkaufsliste."""
-    client = await get_client()
-    added = await client.api.add_additional_items(items)
-    return [_asdict(item) for item in added]
-
-
-@mcp.tool()
-@_tool_errors
-async def add_recipe_to_shopping_list(recipe_id: str, is_custom: bool = False) -> list[dict]:
-    """Setzt die Zutaten eines Rezepts auf die Einkaufsliste.
-
-    Fuer eigene Custom-Rezepte is_custom=true setzen.
-    """
-    client = await get_client()
-    if is_custom:
-        added = await client.api.add_ingredient_items_for_custom_recipes([recipe_id])
-    else:
-        added = await client.api.add_ingredient_items_for_recipes([recipe_id])
-    return [_asdict(item) for item in added]
-
-
-@mcp.tool()
-@_tool_errors
-async def get_meal_plan(day: str) -> list[dict]:
-    """Liest den Wochenplan der Kalenderwoche, die den Tag (YYYY-MM-DD) enthaelt."""
-    client = await get_client()
-    days = await client.api.get_recipes_in_calendar_week(_parse_day(day))
-    return [_asdict(entry) for entry in days]
-
-
-@mcp.tool()
-@_tool_errors
-async def add_recipe_to_meal_plan(day: str, recipe_id: str, is_custom: bool = False) -> dict:
-    """Plant ein Rezept fuer einen Tag (YYYY-MM-DD) im Wochenplan ein.
-
-    Fuer eigene Custom-Rezepte is_custom=true setzen.
-    """
-    client = await get_client()
-    parsed = _parse_day(day)
-    if is_custom:
-        result = await client.api.add_custom_recipes_to_calendar(parsed, [recipe_id])
-    else:
-        result = await client.api.add_recipes_to_calendar(parsed, [recipe_id])
-    return _asdict(result)
 
 
 @mcp.prompt(name="thermomix-rezept-erstellen")
@@ -355,6 +354,8 @@ def main() -> None:
     if settings.transport != "http":
         mcp.run()
         return
+
+    settings.validate_http_binding()
 
     # Clients like Claude Desktop require https for remote MCP servers;
     # terminate TLS directly in uvicorn with the mounted certificate.

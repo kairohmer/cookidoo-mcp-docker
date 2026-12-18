@@ -17,7 +17,7 @@ from aioresponses import aioresponses
 from cookidoo_api import CookidooAuthException
 from yarl import URL
 
-from cookidoo_mcp.cookidoo_client import CookidooClient
+from cookidoo_mcp.cookidoo_client import CookidooClient, CookidooHTTPError
 
 BASE = "https://cookidoo.de"
 LANG = "de-DE"
@@ -109,10 +109,20 @@ def frozen_time(monkeypatch):
 
 
 async def test_create_custom_recipe_happy_path(client, no_sleep):
-    payload = {"recipeContent": {"name": "Testrezept"}}
+    payload = {
+        "name": "Testrezept", "ingredients": [{"type": "INGREDIENT", "text": "500 g Wasser"}],
+        "instructions": [{"type": "STEP", "text": "Wasser rühren. 5 Sek./Stufe 2",
+                          "annotations": [{"type": "TTS", "position": {"offset": 14, "length": 14},
+                                           "data": {"time": 5, "speed": "2"}}]}],
+        "tools": ["TM7"], "yield": {"value": 2, "unitText": "portion"},
+        "prepTime": 300, "totalTime": 600, "cookTime": 300,
+        "hints": "Test", "image": None, "workStatus": "PRIVATE",
+        "recipeMetadata": {"requiresAnnotationsCheck": False},
+    }
     with aioresponses() as m:
         m.post(CREATED_RECIPES_URL, payload={"recipeId": "r-1"}, **COMPAT)
-        m.patch(f"{CREATED_RECIPES_URL}/r-1", status=204, **COMPAT)
+        for _ in range(6):
+            m.patch(f"{CREATED_RECIPES_URL}/r-1", status=204, **COMPAT)
 
         result = await client.create_custom_recipe("Testrezept", payload)
 
@@ -121,9 +131,17 @@ async def test_create_custom_recipe_happy_path(client, no_sleep):
         assert post_kwargs["headers"]["Authorization"] == "Bearer token-123"
         assert post_kwargs["headers"]["Accept"] == "application/json"
 
-        patch_kwargs = _request_kwargs(m, "PATCH", f"{CREATED_RECIPES_URL}/r-1")[0]
-        assert patch_kwargs["json"] == payload
-        assert patch_kwargs["headers"]["Authorization"] == "Bearer token-123"
+        requests = _request_kwargs(m, "PATCH", f"{CREATED_RECIPES_URL}/r-1")
+        assert [r["json"] for r in requests] == [
+            {"ingredients": payload["ingredients"]},
+            {"instructions": payload["instructions"]},
+            {"tools": payload["tools"]},
+            {"yield": payload["yield"]},
+            {"prepTime": 300, "totalTime": 600, "cookTime": 300},
+            {"hints": "Test"},
+        ]
+        assert all(r["headers"]["Authorization"] == "Bearer token-123" for r in requests)
+        assert client._api.removed == []
 
     assert result == {
         "recipe_id": "r-1",
@@ -137,8 +155,9 @@ async def test_create_accepts_201_created(client, no_sleep):
             CREATED_RECIPES_URL, status=201, payload={"recipeId": "r-4"}, **COMPAT
         )
         m.patch(f"{CREATED_RECIPES_URL}/r-4", status=204, **COMPAT)
+        m.patch(f"{CREATED_RECIPES_URL}/r-4", status=204, **COMPAT)
 
-        result = await client.create_custom_recipe("X", {"recipeContent": {}})
+        result = await client.create_custom_recipe("X", {"ingredients": [], "instructions": []})
 
     assert result["recipe_id"] == "r-4"
 
@@ -148,7 +167,7 @@ async def test_create_raises_auth_exception_on_401(client, no_sleep):
         m.post(CREATED_RECIPES_URL, status=401, body="expired", **COMPAT)
 
         with pytest.raises(CookidooAuthException):
-            await client.create_custom_recipe("X", {"recipeContent": {}})
+            await client.create_custom_recipe("X", {"ingredients": [], "instructions": []})
 
 
 async def test_create_retries_patch_once_then_succeeds(client, no_sleep):
@@ -156,10 +175,11 @@ async def test_create_retries_patch_once_then_succeeds(client, no_sleep):
         m.post(CREATED_RECIPES_URL, payload={"recipeId": "r-2"}, **COMPAT)
         m.patch(f"{CREATED_RECIPES_URL}/r-2", status=500, **COMPAT)
         m.patch(f"{CREATED_RECIPES_URL}/r-2", status=200, **COMPAT)
+        m.patch(f"{CREATED_RECIPES_URL}/r-2", status=200, **COMPAT)
 
-        result = await client.create_custom_recipe("X", {"recipeContent": {}})
+        result = await client.create_custom_recipe("X", {"ingredients": [], "instructions": []})
 
-        assert len(_request_kwargs(m, "PATCH", f"{CREATED_RECIPES_URL}/r-2")) == 2
+        assert len(_request_kwargs(m, "PATCH", f"{CREATED_RECIPES_URL}/r-2")) == 3
     assert result["recipe_id"] == "r-2"
 
 
@@ -170,12 +190,125 @@ async def test_create_raises_when_retry_exhausted(client, no_sleep):
         m.patch(f"{CREATED_RECIPES_URL}/r-3", status=500, body="server error", **COMPAT)
 
         with pytest.raises(RuntimeError) as excinfo:
-            await client.create_custom_recipe("X", {"recipeContent": {}})
+            await client.create_custom_recipe("X", {"ingredients": [], "instructions": []})
 
     assert "500" in str(excinfo.value)
     assert "server error" in str(excinfo.value)
     # The empty recipe created by the POST must not be left orphaned.
     assert client._api.removed == ["r-3"]
+
+
+async def test_create_reports_post_failure_without_exposing_body(client, no_sleep):
+    with aioresponses() as m:
+        m.post(
+            CREATED_RECIPES_URL, status=403,
+            payload={"message": "forbidden user@example.com secret-cookie"},
+            **COMPAT,
+        )
+        with pytest.raises(CookidooHTTPError) as exc:
+            await client.create_custom_recipe("X", {"ingredients": [], "instructions": []})
+    message = str(exc.value)
+    assert "Creating custom recipe (POST)" in message
+    assert "403" in message and "forbidden" in message
+    assert "user@example.com" not in message and "secret-cookie" not in message
+    assert client._api.removed == []
+
+
+async def test_create_reports_patch_validation_and_cleans_up_without_retry(
+    client, no_sleep, caplog,
+):
+    url = f"{CREATED_RECIPES_URL}/private-recipe-id"
+    with aioresponses() as m:
+        m.post(CREATED_RECIPES_URL, payload={"recipeId": "private-recipe-id"}, **COMPAT)
+        m.patch(url, status=204, **COMPAT)
+        m.patch(
+            url, status=422,
+            payload={"message": "invalid instructions[0].annotations secret-recipe-text"},
+            **COMPAT,
+        )
+        with pytest.raises(CookidooHTTPError) as exc:
+            await client.create_custom_recipe("X", {"ingredients": [], "instructions": []})
+        assert len(_request_kwargs(m, "PATCH", url)) == 2
+    message = str(exc.value)
+    assert "Writing new recipe (PATCH) [instructions]" in message
+    assert "422" in message and "instructions,annotations" in message
+    assert "invalid" in message and "body=json" in message
+    assert "cleanup=completed" in caplog.text
+    for secret in ("secret-recipe-text", "private-recipe-id"):
+        assert secret not in message and secret not in caplog.text
+    assert client._api.removed == ["private-recipe-id"]
+
+
+async def test_diagnostic_probe_stops_at_first_success_and_cleans_up(client, no_sleep):
+    from cookidoo_mcp.diagnose_upload import probe
+
+    url = f"{CREATED_RECIPES_URL}/r-probe"
+    with aioresponses() as m:
+        m.post(CREATED_RECIPES_URL, payload={"recipeId": "r-probe"}, **COMPAT)
+        m.patch(url, status=400, payload={"message": "private text"}, **COMPAT)
+        m.patch(url, status=204, **COMPAT)
+        report = await probe(client, "TM7")
+        requests = _request_kwargs(m, "PATCH", url)
+        assert len(requests) == 2
+        assert requests[0]["json"]["cookTime"] == 300
+        assert "missedUsages" not in requests[0]["json"]["instructions"][0]
+        assert "cookTime" not in requests[1]["json"]
+    assert report["PATCH_full"] == 400
+    assert report["PATCH_minimal"] == 204
+    assert report["cleanup"] == "completed"
+    assert "private text" not in str(report)
+    assert client._api.removed == ["r-probe"]
+
+
+async def test_diagnostic_probe_stops_on_non_validation_error(client, no_sleep):
+    from cookidoo_mcp.diagnose_upload import probe
+
+    url = f"{CREATED_RECIPES_URL}/r-probe"
+    with aioresponses() as m:
+        m.post(CREATED_RECIPES_URL, payload={"recipeId": "r-probe"}, **COMPAT)
+        m.patch(url, status=429, **COMPAT)
+        report = await probe(client, "TM7")
+        assert len(_request_kwargs(m, "PATCH", url)) == 1
+    assert report["PATCH_full"] == 429
+    assert report["cleanup"] == "completed"
+    assert client._api.removed == ["r-probe"]
+
+
+async def test_split_probe_verifies_stored_content_and_tts(client, no_sleep):
+    from cookidoo_mcp.diagnose_upload import probe_split
+
+    url = f"{CREATED_RECIPES_URL}/r-probe"
+    with aioresponses() as m:
+        m.post(CREATED_RECIPES_URL, payload={"recipeId": "r-probe"}, **COMPAT)
+        for _ in range(6):
+            m.patch(url, status=200, **COMPAT)
+        m.get(url, payload={"recipeContent": {
+            "ingredients": [{"text": "500 g Wasser"}],
+            "instructions": [
+                {"text": "Das Wasser in den Mixtopf geben.", "annotations": [{
+                    "type": "INGREDIENT", "data": {"description": {
+                        "text": "500 g Wasser", "annotations": [{
+                            "type": "VOLUME",
+                            "data": {"amount": 500, "unit": "gram", "unitText": "g"},
+                            "position": {"offset": 0, "length": 5},
+                        }],
+                    }},
+                }]},
+                {"text": "Das Wasser verrühren. 5 Sek./Stufe 2", "annotations": [
+                    {"type": "TTS", "data": {"time": 5, "speed": "2"}},
+                ]},
+            ],
+            "hints": "Diagnosehinweis",
+        }}, **COMPAT)
+        report = await probe_split(client, "TM7")
+    assert report["upload"] == "completed"
+    assert report["readback_ingredient"] == "found"
+    assert report["readback_manual_step"] == "found"
+    assert report["readback_hint"] == "found"
+    assert report["readback_TTS"] == "found"
+    assert report["readback_VOLUME"] == "found"
+    assert report["cleanup"] == "completed"
+    assert client._api.removed == ["r-probe"]
 
 
 async def test_list_custom_recipes_normalizes_entries(client):
@@ -291,101 +424,6 @@ async def test_set_recipe_image_base64_happy_path(client, frozen_time):
     }
 
 
-async def test_set_recipe_image_url_happy_path(client, frozen_time):
-    image_url = "https://example.com/photo.jpg"
-    with aioresponses() as m:
-        m.get(image_url, body=JPEG_BYTES, **COMPAT)
-        m.post(SIGNATURE_URL, payload={"signature": "sig-2"}, **COMPAT)
-        m.post(
-            CLOUDINARY_URL,
-            payload={"public_id": "prod/img/customer-recipe/xyz", "format": "jpg"},
-            **COMPAT,
-        )
-        m.patch(f"{CREATED_RECIPES_URL}/r-2", status=204, **COMPAT)
-
-        result = await client.set_recipe_image("r-2", image_url=image_url)
-
-        # The download must not leak the Cookidoo auth headers to a foreign host.
-        download_kwargs = _request_kwargs(m, "GET", image_url)[0]
-        assert not (download_kwargs.get("headers") or {})
-
-        fields = _form_fields(_request_kwargs(m, "POST", CLOUDINARY_URL)[0]["data"])
-        file_options, file_headers, file_value = fields["file"]
-        assert file_value == JPEG_BYTES
-        assert file_options["filename"] == "recipe-image.jpg"
-        assert file_headers["Content-Type"] == "image/jpeg"
-
-    assert result["image"] == "prod/img/customer-recipe/xyz.jpg"
-    assert result["image_display_url"].endswith(
-        "/t_web_rdp_recipe_584x480/prod/img/customer-recipe/xyz.jpg"
-    )
-
-
-async def test_set_recipe_image_requires_exactly_one_source(client):
-    with pytest.raises(ValueError, match="exactly one"):
-        await client.set_recipe_image("r-1")
-    with pytest.raises(ValueError, match="exactly one"):
-        await client.set_recipe_image(
-            "r-1", image_url="https://example.com/a.jpg", image_base64="aGk="
-        )
-
-
-async def test_set_recipe_image_rejects_non_https_url(client):
-    with pytest.raises(ValueError, match="https"):
-        await client.set_recipe_image("r-1", image_url="http://example.com/a.jpg")
-
-
-async def test_download_image_rejects_redirect_to_http(client):
-    # aiohttp follows redirects across schemes by default; a downgrade to
-    # plain http must not bypass the https-only rule.
-    with aioresponses() as m:
-        m.get(
-            "https://short.example/x",
-            status=302,
-            headers={"Location": "http://internal.example/a.jpg"},
-            **COMPAT,
-        )
-        m.get("http://internal.example/a.jpg", body=JPEG_BYTES, **COMPAT)
-        with pytest.raises(ValueError, match="https"):
-            await client.set_recipe_image("r-1", image_url="https://short.example/x")
-
-
-async def test_download_image_follows_https_redirects(client, frozen_time):
-    # Legitimate https-to-https redirects (CDNs, shortlinks) keep working.
-    with aioresponses() as m:
-        m.get(
-            "https://short.example/y",
-            status=302,
-            headers={"Location": "https://cdn.example/b.jpg"},
-            **COMPAT,
-        )
-        m.get("https://cdn.example/b.jpg", body=JPEG_BYTES, **COMPAT)
-        m.post(SIGNATURE_URL, payload={"signature": "sig-5"}, **COMPAT)
-        m.post(
-            CLOUDINARY_URL,
-            payload={"public_id": "prod/img/customer-recipe/red", "format": "jpg"},
-            **COMPAT,
-        )
-        m.patch(f"{CREATED_RECIPES_URL}/r-1", status=204, **COMPAT)
-
-        result = await client.set_recipe_image("r-1", image_url="https://short.example/y")
-
-    assert result["image"] == "prod/img/customer-recipe/red.jpg"
-
-
-async def test_download_image_401_is_not_a_cookidoo_auth_error(client):
-    # A 401 from the foreign image host says nothing about the Cookidoo
-    # session; it must not trigger the invalidate-and-relogin path.
-    with aioresponses() as m:
-        m.get("https://example.com/protected.jpg", status=401, body="denied", **COMPAT)
-        with pytest.raises(RuntimeError) as excinfo:
-            await client.set_recipe_image(
-                "r-1", image_url="https://example.com/protected.jpg"
-            )
-    assert "401" in str(excinfo.value)
-    assert not isinstance(excinfo.value, CookidooAuthException)
-
-
 async def test_cloudinary_401_is_not_a_cookidoo_auth_error(client, frozen_time):
     image_base64 = base64.b64encode(PNG_BYTES).decode()
     with aioresponses() as m:
@@ -395,21 +433,6 @@ async def test_cloudinary_401_is_not_a_cookidoo_auth_error(client, frozen_time):
             await client.set_recipe_image("r-1", image_base64=image_base64)
     assert "401" in str(excinfo.value)
     assert not isinstance(excinfo.value, CookidooAuthException)
-
-
-async def test_download_image_error_body_is_truncated(client):
-    # The error body comes from an untrusted host and must be read bounded,
-    # not buffered in full and embedded verbatim into the exception.
-    with aioresponses() as m:
-        m.get(
-            "https://example.com/broken.jpg", status=500, body=b"x" * 100_000, **COMPAT
-        )
-        with pytest.raises(RuntimeError) as excinfo:
-            await client.set_recipe_image(
-                "r-1", image_url="https://example.com/broken.jpg"
-            )
-    assert "500" in str(excinfo.value)
-    assert len(str(excinfo.value)) < 10_000
 
 
 async def test_set_recipe_image_rejects_too_small_png(client):
@@ -434,24 +457,6 @@ def test_image_dimensions_parses_headers_best_effort():
     # Unparseable headers must not block the upload; Cloudinary decides.
     assert _image_dimensions(PNG_BYTES) is None
     assert _image_dimensions(JPEG_BYTES) is None
-
-
-async def test_set_recipe_image_rejects_non_image_download(client):
-    with aioresponses() as m:
-        m.get("https://example.com/page", body=b"<html>not an image</html>", **COMPAT)
-        with pytest.raises(ValueError, match="JPEG"):
-            await client.set_recipe_image("r-1", image_url="https://example.com/page")
-
-
-async def test_set_recipe_image_rejects_oversized_download(client, monkeypatch):
-    # A real 10 MB body breaks aioresponses' fake flow control, so the cap is
-    # lowered instead; the abort-while-reading logic stays the code under test.
-    monkeypatch.setattr("cookidoo_mcp.cookidoo_client.MAX_IMAGE_BYTES", 1024)
-    big = b"\xff\xd8\xff" + b"\x00" * 2048
-    with aioresponses() as m:
-        m.get("https://example.com/big.jpg", body=big, **COMPAT)
-        with pytest.raises(ValueError, match="maximum"):
-            await client.set_recipe_image("r-1", image_url="https://example.com/big.jpg")
 
 
 async def test_set_recipe_image_rejects_oversized_base64(client):
@@ -576,3 +581,49 @@ async def test_get_device_recipe_returns_raw_dict(client):
         assert get_kwargs["headers"]["Authorization"] == "Bearer token-123"
 
     assert result == body
+
+
+async def test_image_url_blocked_without_network(client):
+    with aioresponses() as m:
+        with pytest.raises(ValueError, match="disabled"):
+            await client.set_recipe_image("r-1", image_url="https://example.com/a.jpg")
+        assert not m.requests
+
+
+async def test_image_base64_required(client):
+    with pytest.raises(ValueError, match="image_base64"):
+        await client.set_recipe_image("r-1")
+
+
+async def test_update_recipe_omits_image_visibility_and_metadata(client):
+    url = f"{CREATED_RECIPES_URL}/r-1"
+    with aioresponses() as m:
+        m.patch(url, status=204, **COMPAT)
+        result = await client.update_custom_recipe("r-1", {
+            "name": "New", "ingredients": [], "instructions": [],
+            "prepTime": 300, "cookTime": 300, "totalTime": 600,
+            "image": None, "isImageOwnedByUser": False,
+            "workStatus": "PRIVATE", "recipeMetadata": {},
+        })
+        assert _request_kwargs(m, "PATCH", url)[0]["json"] == {
+            "name": "New", "ingredients": [], "instructions": [],
+            "prepTime": 300, "cookTime": 300, "totalTime": 600,
+        }
+    assert result["recipe_id"] == "r-1"
+
+
+async def test_update_recipe_error_does_not_create_or_delete(client):
+    url = f"{CREATED_RECIPES_URL}/r-1"
+    with aioresponses() as m:
+        m.patch(url, status=400, body="invalid", **COMPAT)
+        with pytest.raises(RuntimeError, match="400"):
+            await client.update_custom_recipe("r-1", {"name": "New"})
+        assert len(m.requests) == 1
+
+
+@pytest.mark.parametrize("recipe_id", ["", "../bad", "a/b", "a?b", "a#b"])
+async def test_invalid_recipe_id_rejected(client, recipe_id):
+    with aioresponses() as m:
+        with pytest.raises(ValueError, match="Invalid"):
+            await client.update_custom_recipe(recipe_id, {"name": "New"})
+        assert not m.requests
