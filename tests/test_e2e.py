@@ -146,10 +146,19 @@ async def test_upload_roundtrip():
                     "get_custom_recipe", {"recipe_id": recipe_id}
                 )
                 assert recipe["name"] in str(details.data)
-            finally:
-                await client.call_tool(
-                    "delete_custom_recipe", {"recipe_id": recipe_id}
+                edited = dict(recipe)
+                edited["name"] += " edited"
+                edited.setdefault("hints", [])
+                result = await client.call_tool(
+                    "update_recipe", {"recipe_id": recipe_id, **edited}
                 )
+                assert result.data["recipe_id"] == recipe_id
+                updated = await client.call_tool(
+                    "get_custom_recipe", {"recipe_id": recipe_id}
+                )
+                assert edited["name"] in str(updated.data)
+            finally:
+                await (await server.get_client()).api.remove_custom_recipe(recipe_id)
 
     await asyncio.wait_for(roundtrip(), timeout=120)
 
@@ -208,9 +217,7 @@ async def test_image_roundtrip():
                     f"ingredient missing after image PATCH on {recipe_id}"
                 )
             finally:
-                await client.call_tool(
-                    "delete_custom_recipe", {"recipe_id": recipe_id}
-                )
+                await (await server.get_client()).api.remove_custom_recipe(recipe_id)
 
     await asyncio.wait_for(roundtrip(), timeout=180)
 
@@ -258,8 +265,6 @@ async def test_device_view_shows_customer_annotations():
                     f"prompt types: {types}, keys: {sorted(device)}"
                 )
             finally:
-                await client.call_tool(
-                    "delete_custom_recipe", {"recipe_id": recipe_id}
-                )
+                await (await server.get_client()).api.remove_custom_recipe(recipe_id)
 
     await asyncio.wait_for(roundtrip(), timeout=180)

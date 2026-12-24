@@ -1,0 +1,11 @@
+# Optional second Compose file for a pre-existing, shared Docker bridge.
+services:
+  cookidoo-mcp:
+    networks:
+      cookidoo-bridge:
+        aliases:
+          - cookidoo-mcp
+networks:
+  cookidoo-bridge:
+    external: true
+    name: "${MCP_SHARED_NETWORK:-n8n_cookidoo_bridge}"

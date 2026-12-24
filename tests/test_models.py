@@ -22,6 +22,29 @@ class TestIngredientToText:
         assert Ingredient(name="Salz").to_text() == "Salz"
 
 
+    @pytest.mark.parametrize("quantity,unit,name", [
+        ("1/2", "TL", "Vanille"), ("bis zu 2", "EL", "Milch"),
+        ("100-150", "g", "Mehl"), ("1.000", "g", "Mehl"),
+        ("0,5", "g", "Salz"), ("0", "g", "Mehl"),
+        (None, "g", "Mehl"), ("150", "ml", "Wasser"),
+        ("150", "g", "Mehl (optional)"), ("150", "g", "Mehl nach Bedarf"),
+    ])
+    def test_ambiguous_or_unverified_amounts_remain_text(self, quantity, unit, name):
+        ingredient = Ingredient(name=name, quantity=quantity, unit=unit)
+        assert ingredient.to_description() == ingredient.to_text()
+
+    def test_live_verified_volume_description(self):
+        ingredient = Ingredient(name="Wasser", quantity="150", unit="g")
+        assert ingredient.to_description() == {
+            "text": "150 g Wasser",
+            "annotations": [{
+                "type": "VOLUME",
+                "data": {"amount": 150, "unit": "gram", "unitText": "g"},
+                "position": {"offset": 0, "length": 5},
+            }],
+        }
+
+
 class TestSettingsText:
     def test_no_settings_returns_none(self):
         assert make_step().settings_text() is None
@@ -86,6 +109,20 @@ class TestValidation:
     def test_speed_lowest_half_step_is_valid(self):
         assert make_step(speed=0.5).settings_text() == "Stufe 0,5"
 
+    def test_recipe_rejects_prep_time_greater_than_total_time(self):
+        with pytest.raises(ValidationError, match="Preparation time"):
+            Recipe(
+                name="Test", ingredients=[Ingredient(name="Wasser")],
+                steps=[make_step()], prep_time_minutes=20, total_time_minutes=10,
+            )
+
+    def test_equal_active_and_total_times_have_zero_cook_time(self):
+        recipe = Recipe(
+            name="Test", ingredients=[Ingredient(name="Wasser")],
+            steps=[make_step()], prep_time_minutes=10, total_time_minutes=10,
+        )
+        assert recipe.to_payload()["cookTime"] == 0
+
     def test_recipe_needs_ingredients_and_steps(self):
         with pytest.raises(ValidationError):
             Recipe(name="Leer", ingredients=[], steps=[])
@@ -98,7 +135,6 @@ class TestToInstruction:
             "type": "STEP",
             "text": "Alles vermischen.",
             "annotations": [],
-            "missedUsages": [],
         }
 
     def test_tts_position_spans_settings_in_full_text(self):
@@ -166,9 +202,8 @@ class TestToInstruction:
         span = instruction["text"][pos["offset"] : pos["offset"] + pos["length"]]
         assert span.lower() == "mehl"
         assert pos["length"] == len("Mehl")
-        # Write contract (recipe-hug probes): description is a plain string,
-        # Cookidoo enriches it into {text, annotations} on read.
-        assert ingredient_annotations[0]["data"] == {"description": "200 g Mehl"}
+        assert ingredient_annotations[0]["data"]["description"] == mehl.to_description()
+        assert ingredient_annotations[0]["data"]["description"]["text"] == "200 g Mehl"
 
     def test_ingredient_annotation_requires_word_boundaries(self):
         ei = Ingredient(name="Ei", quantity="1")
@@ -200,7 +235,7 @@ class TestToInstruction:
         span = instruction["text"][pos["offset"] : pos["offset"] + pos["length"]]
         assert span == "Cashewkerne"
         assert annotations[0]["data"] == {
-            "description": "100 g Cashewkerne (natur, ungeröstet)"
+            "description": cashews.to_description()
         }
 
     def test_ingredient_annotation_strips_comma_qualifier(self):
@@ -267,10 +302,11 @@ class TestRecipePayload:
         instructions = recipe.to_payload()["instructions"]
         first = [a for a in instructions[0]["annotations"] if a["type"] == "INGREDIENT"]
         second = [a for a in instructions[1]["annotations"] if a["type"] == "INGREDIENT"]
-        assert [a["data"]["description"] for a in first] == ["200 g Zucker (für den Teig)"]
-        assert [a["data"]["description"] for a in second] == [
-            "150 g Zucker (für die Füllung)"
+        assert [a["data"]["description"]["text"] for a in first] == [
+            "200 g Zucker (für den Teig)"
         ]
+        assert [a["data"]["description"]["annotations"][0]["data"]["amount"]
+                for a in second] == [150]
 
     def test_golden_payload(self):
         recipe = Recipe(
@@ -289,7 +325,7 @@ class TestRecipePayload:
             "tools": ["TM7"],
             "yield": {"value": 2, "unitText": "portion"},
             "prepTime": 600,
-            "cookTime": 0,
+            "cookTime": 3600,
             "totalTime": 4200,
             "ingredients": [{"type": "INGREDIENT", "text": "500 g Mehl"}],
             "instructions": [
@@ -306,11 +342,17 @@ class TestRecipePayload:
                             "type": "INGREDIENT",
                             "position": {"offset": 4, "length": 4},
                             "data": {
-                                "description": "500 g Mehl"
+                                "description": {
+                                    "text": "500 g Mehl",
+                                    "annotations": [{
+                                        "type": "VOLUME",
+                                        "data": {"amount": 500, "unit": "gram", "unitText": "g"},
+                                        "position": {"offset": 0, "length": 5},
+                                    }],
+                                }
                             },
                         },
                     ],
-                    "missedUsages": [],
                 }
             ],
             "hints": "Gut abkuehlen lassen.",

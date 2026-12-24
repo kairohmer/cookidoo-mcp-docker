@@ -1,0 +1,23 @@
+# Standalone Docker / Portainer LAN testing via NAS IP; no registry.
+services:
+  cookidoo-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      COOKIDOO_EMAIL: "${COOKIDOO_EMAIL:-}"
+      COOKIDOO_PASSWORD: "${COOKIDOO_PASSWORD:-}"
+      COOKIDOO_COUNTRY: "${COOKIDOO_COUNTRY:-de}"
+      COOKIDOO_LANGUAGE: "${COOKIDOO_LANGUAGE:-de-DE}"
+      THERMOMIX_MODEL: TM7
+      MCP_HOST: "0.0.0.0"
+      MCP_PORT: "8000"
+      MCP_ALLOW_UNAUTHENTICATED_HTTP: "false"
+      MCP_LAN_TOKEN_SHA256: "${MCP_LAN_TOKEN_SHA256:?set the token SHA-256 digest}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${MCP_NAS_IP:?set the NAS LAN IP}:${MCP_NAS_PORT:-8765}:8000"
