@@ -1,6 +1,8 @@
 name: Local container and offline checks
 
 on:
+  push:
+    branches: [ci/grouped-recipe-update-arm64]
   pull_request:
     branches: [main]
   workflow_dispatch:
