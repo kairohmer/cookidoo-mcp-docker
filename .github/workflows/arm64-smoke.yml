@@ -67,6 +67,7 @@ jobs:
         run: |
           docker compose -f docker-compose.portainer.yml config --quiet
           docker compose -f docker-compose.portainer-bridge.yml config --quiet
+          docker compose -f docker-compose.portainer.yml -f docker-compose.portainer-n8n.yml config --quiet
       - name: Test authenticated MCP startup
         run: |
           token="$(openssl rand -hex 32)"
