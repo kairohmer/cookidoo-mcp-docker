@@ -18,6 +18,7 @@ from cookidoo_mcp.config import load_settings
 from cookidoo_mcp.cookidoo_client import CookidooClient, CookidooHTTPError
 from cookidoo_mcp.guidance import RECIPE_GUIDE, SERVER_INSTRUCTIONS
 from cookidoo_mcp.models import Ingredient, Recipe, RecipeStep, render_instructions
+from cookidoo_mcp.recipe_update import apply_recipe_update
 
 logger = logging.getLogger(__name__)
 
@@ -197,8 +198,10 @@ async def update_recipe(
 
     Zuerst get_custom_recipe aufrufen, vorhandene Angaben übernehmen,
     Änderungen vollständig anzeigen und die Freigabe des Nutzers abwarten.
-    Zutaten und Schritte gemeinsam vollständig übergeben; Annotationen werden
-    neu berechnet. Bild und Sichtbarkeit werden nicht im PATCH gesendet.
+    Zutaten und Schritte gemeinsam vollständig übergeben. Schreibt nur
+    geänderte Feldgruppen, Zutaten vor abhängigen Schrittbeschreibungen.
+    Prüft nach jedem Schreibzugriff den gespeicherten Stand. Bei Teilerfolg
+    verified und pending beachten. Bild und Sichtbarkeit bleiben erhalten.
     """
     recipe = Recipe(
         name=name, ingredients=ingredients, steps=steps, servings=servings,
@@ -206,10 +209,7 @@ async def update_recipe(
         hints=hints,
     )
     client = await get_client()
-    return await client.update_custom_recipe(
-        # Keep the existing update path unchanged until multi-field editing is verified.
-        recipe_id, recipe.to_payload(load_settings().thermomix_model, include_volume=False)
-    )
+    return await apply_recipe_update(client, recipe_id, recipe)
 
 
 @mcp.tool()

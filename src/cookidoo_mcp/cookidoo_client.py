@@ -357,7 +357,7 @@ class CookidooClient:
             if isinstance(exc, CookidooAuthException) and not cleaned_up:
                 raise RuntimeError("New recipe cleanup failed after auth error") from None
             raise
-        return {"recipe_id": recipe_id, "url": self._recipe_url(recipe_id)}
+        return {"recipe_id": recipe_id, "url": self.recipe_url(recipe_id)}
 
     async def update_custom_recipe(self, recipe_id: str, payload: dict) -> dict:
         """Replace recipe content in place without touching its photo or status."""
@@ -373,7 +373,7 @@ class CookidooClient:
         status, body = await self._patch(url, patch)
         if status not in (200, 204):
             self._raise_for_status("Updating existing recipe (PATCH)", status, body)
-        return {"recipe_id": recipe_id, "url": self._recipe_url(recipe_id)}
+        return {"recipe_id": recipe_id, "url": self.recipe_url(recipe_id)}
 
     @staticmethod
     def _validate_recipe_id(recipe_id: str) -> None:
@@ -581,9 +581,9 @@ class CookidooClient:
             "id": recipe_id,
             "name": content.get("name") or item.get("name"),
             "total_time": _parse_total_time(content.get("totalTime")),
-            "url": self._recipe_url(recipe_id) if recipe_id else None,
+            "url": self.recipe_url(recipe_id) if recipe_id else None,
         }
 
-    def _recipe_url(self, recipe_id: str) -> str:
+    def recipe_url(self, recipe_id: str) -> str:
         """Web URL of a custom recipe, e.g. https://cookidoo.de/created-recipes/de-DE/{id}."""
         return f"{self._base_url}/created-recipes/{self.localization.language}/{recipe_id}"

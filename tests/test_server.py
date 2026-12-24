@@ -1,5 +1,7 @@
 """Integration tests for the Cookidoo MCP server via the in-memory client."""
 
+from copy import deepcopy
+
 import pytest
 from cookidoo_api import CookidooAuthException, CookidooException
 from fastmcp import Client
@@ -8,6 +10,8 @@ from fastmcp.exceptions import ToolError
 from cookidoo_mcp import server
 from cookidoo_mcp.cookidoo_client import CookidooHTTPError
 from cookidoo_mcp.guidance import RECIPE_GUIDE
+from cookidoo_mcp.models import Recipe
+from cookidoo_mcp.recipe_update import comparable
 from cookidoo_mcp.server import mcp, set_client
 
 
@@ -50,6 +54,10 @@ class FakeCookidooClient:
         self.image_fail: Exception | None = None
         self.full_view_calls: list[str] = []
         self.recipe_content = {"name": "Tomatensuppe"}
+        self.revision = 0
+
+    def recipe_url(self, recipe_id: str) -> str:
+        return f"https://cookidoo.de/{recipe_id}"
 
     async def ensure_login(self) -> None:
         pass
@@ -68,8 +76,12 @@ class FakeCookidooClient:
         }
 
     async def update_custom_recipe(self, recipe_id: str, payload: dict) -> dict:
-        self.updated.append((recipe_id, payload))
-        return {"recipe_id": recipe_id, "url": f"https://cookidoo.de/{recipe_id}"}
+        self.updated.append((recipe_id, deepcopy(payload)))
+        self.recipe_content.update(
+            {key: deepcopy(comparable(key, value)) for key, value in payload.items()}
+        )
+        self.revision += 1
+        return {"recipe_id": recipe_id, "url": self.recipe_url(recipe_id)}
 
     async def list_custom_recipes(self) -> list[dict]:
         if self.api.fail_auth_once:
@@ -88,7 +100,10 @@ class FakeCookidooClient:
 
     async def get_custom_recipe(self, recipe_id: str) -> dict:
         self.full_view_calls.append(recipe_id)
-        return {"recipeId": recipe_id, "recipeContent": self.recipe_content}
+        return {
+            "recipeId": recipe_id, "workStatus": "PRIVATE", "modifiedAt": str(self.revision),
+            "recipeContent": deepcopy(self.recipe_content),
+        }
 
     async def set_recipe_image(
         self,
@@ -302,26 +317,206 @@ async def test_exact_tool_allowlist():
     }
 
 
+def update_fixture(fake):
+    recipe = Recipe(
+        name="Gemüseeintopf",
+        ingredients=[
+            {"name": "Gemüsebrühe", "quantity": "100", "unit": "g"},
+            {"name": "Salz", "quantity": "1", "unit": "TL"},
+            {"name": "Pfeffer", "quantity": "1", "unit": "Prise"},
+        ],
+        steps=[
+            {"text": "Gemüsebrühe und Salz zugeben.", "time_seconds": 25, "speed": 1},
+            {"text": "Abschmecken und servieren."},
+        ],
+        servings=3,
+        prep_time_minutes=20,
+        total_time_minutes=35,
+        hints=["Tipp"],
+    )
+    content = recipe.to_payload()
+    content["instructions"] = comparable("instructions", content["instructions"])
+    content["instructions"][1]["extra"] = "preserve"
+    content["yield"]["unitText"] = "bowl"
+    content["tools"] = ["TM6"]
+    content["image"] = "custom photo"
+    fake.recipe_content = content
+    return recipe.model_dump(exclude_none=True)
+
+
 async def test_update_recipe_preserves_id_and_builds_annotations():
     fake = install_fake()
+    args = update_fixture(fake)
+    before = deepcopy(fake.recipe_content)
+    args["ingredients"][0]["quantity"] = "80"
+    args["ingredients"][2]["quantity"] = "2"
     async with Client(mcp) as client:
-        result = await client.call_tool(
-            "update_recipe",
-            {
-                "recipe_id": "r-1", "name": "Zitronen-Heidesand",
-                "ingredients": [{"name": "Mehl", "quantity": "150", "unit": "g"}],
-                "steps": [{"text": "Mehl zugeben.", "time_seconds": 25, "speed": 4}],
-                "servings": 3, "prep_time_minutes": 20, "total_time_minutes": 155,
-                "hints": ["10 Plätzchen pro Portion"],
-            },
-        )
+        result = await client.call_tool("update_recipe", {"recipe_id": "r-1", **args})
+    assert result.data["status"] == "success"
     assert result.data["recipe_id"] == "r-1"
+    assert result.data["verified"] == ["ingredients", "instructions"]
+    assert [set(payload) for _, payload in fake.updated] == [{"ingredients"}, {"instructions"}]
+    expected = deepcopy(before)
+    expected["ingredients"][0]["text"] = "80 g Gemüsebrühe"
+    expected["ingredients"][2]["text"] = "2 Prise Pfeffer"
+    annotation = expected["instructions"][0]["annotations"][1]
+    description = annotation["data"]["description"]
+    description["text"] = "80 g Gemüsebrühe"
+    description["annotations"][0]["data"]["amount"] = 80
+    description["annotations"][0]["position"]["length"] = 4
+    assert fake.recipe_content == expected
     assert not fake.created
-    recipe_id, payload = fake.updated[0]
-    assert recipe_id == "r-1"
-    assert payload["yield"]["value"] == 3
-    assert payload["instructions"][0]["annotations"][0]["data"]["time"] == 25
-    assert payload["instructions"][0]["annotations"][1]["data"]["description"] == "150 g Mehl"
+
+
+async def test_update_recipe_noop_preserves_existing_content():
+    fake = install_fake()
+    args = update_fixture(fake)
+    before = deepcopy(fake.recipe_content)
+    async with Client(mcp) as client:
+        result = await client.call_tool("update_recipe", {"recipe_id": "r-1", **args})
+    assert result.data["status"] == "success"
+    assert result.data["verified"] == []
+    assert not fake.updated
+    assert fake.recipe_content == before
+
+
+async def test_update_recipe_resumes_stale_link_without_rewriting_ingredients():
+    fake = install_fake()
+    args = update_fixture(fake)
+    fake.recipe_content["ingredients"][0]["text"] = "80 g Gemüsebrühe"
+    args["ingredients"][0]["quantity"] = "80"
+    async with Client(mcp) as client:
+        result = await client.call_tool("update_recipe", {"recipe_id": "r-1", **args})
+    assert result.data["status"] == "success"
+    assert [set(payload) for _, payload in fake.updated] == [{"instructions"}]
+    assert fake.recipe_content["instructions"][0]["annotations"][1]["data"]["description"][
+        "annotations"
+    ][0]["data"]["amount"] == 80
+
+
+async def test_update_recipe_stops_on_partial_failure(monkeypatch):
+    fake = install_fake()
+    args = update_fixture(fake)
+    args["ingredients"][0]["quantity"] = "80"
+    args["hints"] = ["Neuer Tipp"]
+    original = fake.update_custom_recipe
+
+    async def fail_instructions(recipe_id, payload):
+        if "instructions" in payload:
+            raise CookidooHTTPError("Writing instructions", 400, "bad request")
+        return await original(recipe_id, payload)
+
+    monkeypatch.setattr(fake, "update_custom_recipe", fail_instructions)
+    async with Client(mcp) as client:
+        result = await client.call_tool("update_recipe", {"recipe_id": "r-1", **args})
+    assert result.data["status"] == "partial"
+    assert result.data["http_status"] == 400
+    assert result.data["verified"] == ["ingredients"]
+    assert result.data["pending"] == ["instructions", "hints"]
+    assert result.data["readback_verified"]
+    assert [set(payload) for _, payload in fake.updated] == [{"ingredients"}]
+    assert not fake.created
+
+
+async def test_update_recipe_accepts_auto_updated_dependency(monkeypatch):
+    fake = install_fake()
+    args = update_fixture(fake)
+    args["ingredients"][0]["quantity"] = "80"
+    update = fake.update_custom_recipe
+
+    async def auto_update(recipe_id, payload):
+        result = await update(recipe_id, payload)
+        if "ingredients" in payload:
+            d = fake.recipe_content["instructions"][0]["annotations"][1]["data"]["description"]
+            d["text"] = "80 g Gemüsebrühe"
+            d["annotations"][0]["data"]["amount"] = 80
+            d["annotations"][0]["position"]["length"] = 4
+        return result
+
+    monkeypatch.setattr(fake, "update_custom_recipe", auto_update)
+    async with Client(mcp) as client:
+        result = await client.call_tool("update_recipe", {"recipe_id": "r-1", **args})
+    assert result.data["status"] == "success"
+    assert result.data["verified"] == ["ingredients", "instructions"]
+    assert [set(payload) for _, payload in fake.updated] == [{"ingredients"}]
+
+
+async def test_update_recipe_stops_on_first_patch_error(monkeypatch):
+    fake = install_fake()
+    args = update_fixture(fake)
+    args["ingredients"][0]["quantity"] = "80"
+    calls = []
+
+    async def reject(recipe_id, payload):
+        calls.append(payload)
+        raise CookidooHTTPError("Writing ingredients", 400, "bad request")
+
+    monkeypatch.setattr(fake, "update_custom_recipe", reject)
+    async with Client(mcp) as client:
+        result = await client.call_tool("update_recipe", {"recipe_id": "r-1", **args})
+    assert result.data["status"] == "error"
+    assert result.data["http_status"] == 400
+    assert result.data["readback_verified"]
+    assert len(calls) == 1 and set(calls[0]) == {"ingredients"}
+    assert result.data["pending"] == ["ingredients", "instructions"]
+    assert not fake.created
+
+
+async def test_update_recipe_keeps_time_fields_together():
+    fake = install_fake()
+    args = update_fixture(fake)
+    args["total_time_minutes"] = 45
+    async with Client(mcp) as client:
+        result = await client.call_tool("update_recipe", {"recipe_id": "r-1", **args})
+    assert result.data["status"] == "success"
+    assert len(fake.updated) == 1
+    assert fake.updated[0][1] == {"prepTime": 1200, "totalTime": 2700, "cookTime": 1500}
+
+
+async def test_update_recipe_changes_steps_and_tips_separately():
+    fake = install_fake()
+    args = update_fixture(fake)
+    before = deepcopy(fake.recipe_content)
+    args["steps"][0]["text"] = "Salz und Gemüsebrühe in den Mixtopf geben."
+    args["hints"] = ["Neuer Tipp"]
+    async with Client(mcp) as client:
+        result = await client.call_tool("update_recipe", {"recipe_id": "r-1", **args})
+    assert result.data["status"] == "success"
+    assert [set(payload) for _, payload in fake.updated] == [{"instructions"}, {"hints"}]
+    assert fake.recipe_content["instructions"][1] == before["instructions"][1]
+    assert fake.recipe_content["ingredients"] == before["ingredients"]
+    assert fake.recipe_content["tools"] == before["tools"]
+    assert fake.recipe_content["yield"] == before["yield"]
+
+
+async def test_update_recipe_detects_concurrent_changes(monkeypatch):
+    fake = install_fake()
+    args = update_fixture(fake)
+    args["ingredients"][0]["quantity"] = "80"
+    original = fake.get_custom_recipe
+
+    async def change_on_preflight(recipe_id):
+        if len(fake.full_view_calls) == 1:
+            fake.recipe_content["hints"] = "Fremder Tipp"
+            fake.revision += 1
+        return await original(recipe_id)
+
+    monkeypatch.setattr(fake, "get_custom_recipe", change_on_preflight)
+    async with Client(mcp) as client:
+        result = await client.call_tool("update_recipe", {"recipe_id": "r-1", **args})
+    assert result.data["reason"] == "concurrent_change"
+    assert not fake.updated
+    assert fake.recipe_content["hints"] == "Fremder Tipp"
+
+
+async def test_update_recipe_rejects_reordered_ingredients():
+    fake = install_fake()
+    args = update_fixture(fake)
+    args["ingredients"].reverse()
+    async with Client(mcp) as client:
+        with pytest.raises(ToolError, match="Umgeordnete Zutaten"):
+            await client.call_tool("update_recipe", {"recipe_id": "r-1", **args})
+    assert not fake.updated
 
 
 async def test_update_recipe_hints_writes_only_hints():

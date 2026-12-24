@@ -106,3 +106,15 @@ Backlog (nach v1): import_recipe_from_url mit recipe-scrapers (200+ Rezeptseiten
 - 2026-12-17: Initial CI audit identified 59 advisories in 11 runtime packages.
   Targeted lockfile upgrades retain FastMCP 3.x and MCP SDK 1.x; local
   lint, 112 offline tests and pip-audit passed after the upgrade.
+
+- 2026-12-24: Ein isolierter Zutaten-PATCH an einem bestehenden eigenen
+  Testrezept wurde live akzeptiert, ließ jedoch die verknüpfte Beschreibung
+  und deren VOLUME-Menge unverändert. Ein folgender instructions-only-PATCH
+  aktualisierte Beschreibung, Betrag und Länge der Mengenannotation. Das
+  vollständige Rücklesen bestätigte alle übrigen Daten unverändert.
+  Der neue Vollupdate-Pfad plant getrennte Feldgruppen, bewahrt bestehende
+  Annotationen, prüft die Zwischenstände und meldet verifizierte bzw. offene
+  Felder bei Fehlern. Mehrdeutige Zuordnungen werden vor dem Schreiben
+  abgewiesen. Die serverseitige Vor-/Nachprüfung ist keine atomare
+  Fremdänderungssperre. Der kombinierte Update-Pfad muss nach Deployment
+  noch am aktiven Server überprüft werden.
